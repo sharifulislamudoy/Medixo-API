@@ -1,3 +1,5 @@
+import {SupplierAccounts} from "./procurement/supplier-accounts";
+import {BoardController} from "./procurement/board.controller";
 import "reflect-metadata";
 import "dotenv/config";
 import { Module, Controller, Get } from "@nestjs/common";
@@ -9,7 +11,7 @@ import { viewControllers } from "./views";
 import { prisma } from "./lib/prisma";
 @Controller("health")
 class HealthController { @Get() async health() { await prisma.$queryRaw`SELECT 1`; return {ok:true}; } }
-@Module({controllers:[HealthController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
+@Module({controllers:[SupplierAccounts,BoardController,HealthController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
 class AppModule {}
 async function bootstrap() {
   process.env.TZ ||= "Asia/Dhaka";

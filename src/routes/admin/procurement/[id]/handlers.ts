@@ -30,6 +30,8 @@ export async function PUT(
 ) {
   try {
     const { id } = await params; // ✅ Await
+    if (await prisma.procurement.count({where:{id,publicKey:{not:null}}}))
+      return Response.json({error:"Published shortlist is locked. Use Close bidding on its detail page."},{status:409});
     const body = await request.json();
     const { items, notes, status } = body;
 
@@ -72,6 +74,8 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params; // ✅ Await
+    if (await prisma.procurement.count({where:{id,publicKey:{not:null}}}))
+      return Response.json({error:"Published shortlist is locked. Use Close bidding on its detail page."},{status:409});
     await prisma.procurement.delete({ where: { id } });
     return Response.json({ success: true });
   } catch (error) {

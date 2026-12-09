@@ -1,0 +1,241 @@
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  ForbiddenException,
+  Get,
+  NotFoundException,
+  Param,
+  Post,
+  Req,
+} from "@nestjs/common";
+import { Prisma } from "@prisma/client";
+import type { Request } from "express";
+import { prisma } from "../lib/prisma";
+import { authenticate } from "../transport";
+import { vendorSession } from "./vendor-auth";
+
+async function admin(req: Request) {
+  const actor = await authenticate(req);
+  if (actor.role !== "ADMIN") throw new ForbiddenException();
+  return actor.id;
+}
+
+type Tx = Prisma.TransactionClient;
+const profile = {
+  name: true,
+  shopName: true,
+  address: true,
+  bankName: true,
+  accountName: true,
+  accountNumber: true,
+} as const;
+const zero = new Prisma.Decimal(0);
+function startOfDhakaDay() {
+  const offset = 6 * 3600000;
+  return new Date(
+    Math.floor((Date.now() + offset) / 86400000) * 86400000 - offset,
+  );
+}
+async function balances(tx: Tx, id: string) {
+  const today = startOfDhakaDay();
+  const rows = await tx.$queryRaw<
+    {
+      supply: Prisma.Decimal;
+      paid: Prisma.Decimal;
+      todaySupply: Prisma.Decimal;
+      todayPaid: Prisma.Decimal;
+    }[]
+  >`
+    SELECT coalesce(sum(amount) FILTER (WHERE "offerId" IS NOT NULL),0) AS supply,
+           coalesce(sum(amount) FILTER (WHERE "offerId" IS NULL),0) AS paid,
+           coalesce(sum(amount) FILTER (WHERE "offerId" IS NOT NULL AND "createdAt">=${today}),0) AS "todaySupply",
+           coalesce(sum(amount) FILTER (WHERE "offerId" IS NULL AND "createdAt">=${today}),0) AS "todayPaid"
+    FROM "SupplierEntry" WHERE "vendorId"=${id}`;
+  const { supply, paid, todaySupply, todayPaid } = rows[0];
+  const due = supply.minus(paid);
+  const payableNow = Prisma.Decimal.max(zero, due.minus(todaySupply));
+  return {
+    todaySupply,
+    todayPaid,
+    due,
+    payableNow,
+    newDue: due.minus(payableNow),
+  };
+}
+
+function textValue(value: unknown, max: number) {
+  if (typeof value !== "string" || value.length > max)
+    throw new BadRequestException("Invalid profile or note.");
+  return value.trim() || null;
+}
+function key(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+  )
+    throw new BadRequestException("Invalid transaction reference.");
+  return value;
+}
+async function account(id: string) {
+  return prisma.$transaction(
+    async (tx) => {
+      const vendor = await tx.vendor.findUnique({
+        where: { id },
+        select: profile,
+      });
+      if (!vendor) throw new NotFoundException();
+      const history = await tx.supplierEntry.findMany({
+        where: { vendorId: id },
+        take: 100,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: {
+          id: true,
+          quantity: true,
+          amount: true,
+          note: true,
+          createdAt: true,
+          offer: {
+            select: {
+              rate: true,
+              item: { select: { snapshotName: true, unit: true } },
+            },
+          },
+        },
+      });
+      return { vendor, ...(await balances(tx, id)), history };
+    },
+    { isolationLevel: "RepeatableRead" },
+  );
+}
+
+@Controller()
+export class SupplierAccounts {
+  @Get("admin/vendors/:id/account")
+  async account(@Req() req: Request, @Param("id") id: string) {
+    await admin(req);
+    return account(id);
+  }
+
+  @Get("supplier/:key/account")
+  async own(@Req() req: Request, @Param("key") key: string) {
+    const session = await vendorSession(req);
+    const board = await prisma.procurement.findFirst({
+      where: { publicKey: key, status: true, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (!board) throw new NotFoundException("Shortlist closed.");
+    return account(session.vendorId);
+  }
+
+  @Post("admin/vendors/:id/profile")
+  async save(
+    @Req() req: Request,
+    @Param("id") id: string,
+    @Body() b: Record<string, unknown>,
+  ) {
+    await admin(req);
+    const name = textValue(b.name, 200);
+    if (!name) throw new BadRequestException("Supplier name required.");
+    return prisma.vendor.update({
+      where: { id },
+      data: {
+        name,
+        address: textValue(b.address, 500),
+        bankName: textValue(b.bankName, 200),
+        accountName: textValue(b.accountName, 200),
+        accountNumber: textValue(b.accountNumber, 100),
+      },
+      select: profile,
+    });
+  }
+
+  @Post("admin/supplier-offers/:id/receive")
+  async receive(
+    @Req() req: Request,
+    @Param("id") id: string,
+    @Body() b: { quantity: number; requestId: string },
+  ) {
+    const actorId = await admin(req);
+    const requestId = key(b.requestId);
+    if (!Number.isSafeInteger(b.quantity) || b.quantity < 1)
+      throw new BadRequestException("Enter a positive whole quantity.");
+    return prisma.$transaction(async (tx) => {
+      const offer = await tx.supplierOffer.findUnique({ where: { id } });
+      if (!offer) throw new NotFoundException();
+      await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${offer.vendorId} FOR UPDATE`;
+      const existing = await tx.supplierEntry.findUnique({
+        where: { id: requestId },
+      });
+      if (existing) {
+        if (existing.offerId !== id || existing.quantity !== b.quantity)
+          throw new ConflictException("Reference already used.");
+        return { id: existing.id };
+      }
+      const received = await tx.supplierEntry.aggregate({
+        where: { offerId: id },
+        _sum: { quantity: true },
+      });
+      if ((received._sum.quantity ?? 0) + b.quantity > offer.quantity)
+        throw new ConflictException("Received quantity exceeds the offer.");
+      return tx.supplierEntry.create({
+        data: {
+          id: requestId,
+          actorId,
+          vendorId: offer.vendorId,
+          offerId: id,
+          quantity: b.quantity,
+          amount: offer.rate.times(b.quantity),
+        },
+        select: { id: true },
+      });
+    });
+  }
+
+  @Post("admin/vendors/:id/payments")
+  async pay(
+    @Req() req: Request,
+    @Param("id") id: string,
+    @Body() b: { amount: string; note: string; requestId: string },
+  ) {
+    const actorId = await admin(req);
+    const requestId = key(b.requestId);
+    if (
+      typeof b.amount !== "string" ||
+      !/^\d{1,22}(\.\d{1,2})?$/.test(b.amount)
+    )
+      throw new BadRequestException("Invalid payment amount.");
+    const amount = new Prisma.Decimal(b.amount);
+    if (amount.lte(0))
+      throw new BadRequestException("Payment must be positive.");
+    const note = textValue(b.note ?? "", 500);
+    return prisma.$transaction(async (tx) => {
+      const vendors = await tx.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM "Vendor" WHERE id=${id} FOR UPDATE`;
+      if (!vendors.length) throw new NotFoundException();
+      const existing = await tx.supplierEntry.findUnique({
+        where: { id: requestId },
+      });
+      if (existing) {
+        if (
+          existing.vendorId !== id ||
+          existing.offerId !== null ||
+          !existing.amount.eq(amount) ||
+          existing.note !== note
+        )
+          throw new ConflictException("Reference already used.");
+        return { id: existing.id };
+      }
+      if (amount.gt((await balances(tx, id)).due))
+        throw new ConflictException(
+          "Payment exceeds outstanding procurement dues.",
+        );
+      return tx.supplierEntry.create({
+        data: { id: requestId, vendorId: id, actorId, amount, note },
+        select: { id: true },
+      });
+    });
+  }
+}

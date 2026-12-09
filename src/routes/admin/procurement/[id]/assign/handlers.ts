@@ -72,6 +72,8 @@ export async function PUT(
 ) {
   try {
     const { id } = await params;
+    if (await prisma.procurement.count({where:{id,publicKey:{not:null}}}))
+      return Response.json({error:"This shortlist uses supplier offers."},{status:409});
     const body = await request.json();
     const { assignments } = body; // expected shape: { procurementItemId, supplierId, quantity, costPrice }[]
 
@@ -83,6 +85,7 @@ export async function PUT(
         select: { id: true },
       });
       const itemIds = items.map((i) => i.id);
+      if (!Array.isArray(assignments) || assignments.some(a=>!itemIds.includes(a.procurementItemId))) throw new Error("Invalid assignment items");
 
       // Delete all existing assignments for these items
       await tx.procurementAssignment.deleteMany({

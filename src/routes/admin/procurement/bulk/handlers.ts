@@ -68,7 +68,7 @@ export async function POST(request: Request) {
     const products = Array.from(productMap.values()).map(p => ({
       ...p,
       // default required quantity: order quantity + current stock (if stock positive)
-      requiredQuantity: p.orderQuantity + (p.currentStock > 0 ? p.currentStock : 0),
+      requiredQuantity: p.orderQuantity,
       bidding: false,
     }));
 

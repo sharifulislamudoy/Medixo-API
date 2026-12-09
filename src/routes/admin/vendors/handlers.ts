@@ -18,6 +18,7 @@ export async function GET(request: Request) {
         name: true,
         email: true,
         phone: true,
+        bidEmail: true, address: true, bankName: true, accountName: true, accountNumber: true,
         shopName: true,
       },
       orderBy: { name: 'asc' },

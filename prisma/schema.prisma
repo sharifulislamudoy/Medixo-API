@@ -299,6 +299,9 @@ model PurchaseItem {
 }
 
 model Procurement {
+  publicKey String? @unique
+  expiresAt DateTime?
+  sourceOrderIds String[] @default([])
   id        String            @id @default(cuid())
   prNumber  String            @unique
   createdAt DateTime          @default(now())
@@ -309,6 +312,12 @@ model Procurement {
 }
 
 model ProcurementItem {
+  snapshotName String?
+  snapshotSku String?
+  unit String @default("box")
+  remaining Int?
+  currentRate Decimal? @db.Decimal(12,2)
+  offers SupplierOffer[]
   id               String      @id @default(cuid())
   procurementId    String
   procurement      Procurement @relation(fields: [procurementId], references: [id], onDelete: Cascade)
@@ -376,6 +385,21 @@ model HomeSectionProduct {
 }
 
 model Vendor {
+  bidEmail String? @unique
+  address String?
+  bankName String?
+  accountName String?
+  accountNumber String?
+  otpHash String?
+  otpNonce String?
+  otpExpires DateTime?
+  entries SupplierEntry[]
+  bidSessions VendorSession[]
+  offers SupplierOffer[]
+  nextMailAt DateTime?
+  otpWindow DateTime?
+  mailCount Int @default(0)
+  checkCount Int @default(0)
   id String @id @default(cuid())
   name String
   shopName String?
@@ -384,4 +408,43 @@ model Vendor {
   legacyProfile Json?
   purchases Purchase[]
   procurementAssignments ProcurementAssignment[]
+}
+
+model VendorSession {
+  digest String @id
+  vendorId String
+  vendor Vendor @relation(fields:[vendorId],references:[id],onDelete:Cascade)
+  expiresAt DateTime
+  @@index([vendorId])
+}
+
+model SupplierOffer {
+  id String @id @default(cuid())
+  itemId String
+  item ProcurementItem @relation(fields:[itemId],references:[id],onDelete:Restrict)
+  vendorId String
+  vendor Vendor @relation(fields:[vendorId],references:[id],onDelete:Restrict)
+  vendorName String
+  entries SupplierEntry[]
+  requestId String
+  quantity Int
+  rate Decimal @db.Decimal(12,2)
+  createdAt DateTime @default(now())
+  @@unique([vendorId,requestId])
+  @@index([itemId,createdAt])
+}
+
+model SupplierEntry {
+  id String @id
+  vendorId String
+  vendor Vendor @relation(fields:[vendorId], references:[id], onDelete:Restrict)
+  offerId String?
+  offer SupplierOffer? @relation(fields:[offerId], references:[id], onDelete:Restrict)
+  quantity Int?
+  amount Decimal @db.Decimal(24,2)
+  note String?
+  actorId String
+  createdAt DateTime @default(now())
+  @@index([vendorId,createdAt])
+  @@index([offerId])
 }
