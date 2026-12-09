@@ -109,12 +109,6 @@ export async function readDashboardAdminUsersUserFindmany() {
       status: true,
       vehicle: true,
       createdAt: true,
-      area: {
-        select: {
-          name: true,
-          trCode: true,
-        },
-      },
       deliveryCode: {
         select: {
           id: true,

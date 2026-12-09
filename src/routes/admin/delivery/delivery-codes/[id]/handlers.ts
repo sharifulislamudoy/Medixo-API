@@ -1,102 +1,23 @@
 import { prisma } from "../../../../../lib/prisma";
-import { getServerSession } from '../../../../../lib/context';
-
-type Params = Promise<{ id: string }>;
-
-export async function PUT(req: Request, context: { params: Params }) {
-    const session = await getServerSession();
-    if (!session || session.user.role !== "ADMIN") {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const { id } = await context.params;
-    const { areaIds } = await req.json();
-
-    if (!areaIds || !Array.isArray(areaIds)) {
-        return Response.json(
-            { error: "areaIds array is required" },
-            { status: 400 }
-        );
-    }
-
-    try {
-        // Check if the delivery code exists
-        const existing = await prisma.deliveryCode.findUnique({
-            where: { id },
-            include: { areas: true },
-        });
-        if (!existing) {
-            return Response.json(
-                { error: "Delivery code not found" },
-                { status: 404 }
-            );
-        }
-
-        // Find areas that are already assigned to other delivery codes (excluding current)
-        const conflictingAreas = await prisma.area.findMany({
-            where: {
-                id: { in: areaIds },
-                AND: [
-                    { deliveryCodeId: { not: null } },
-                    { deliveryCodeId: { not: id } }
-                ]
-            },
-            include: { deliveryCode: true },
-        });
-
-        if (conflictingAreas.length > 0) {
-            const conflicting = conflictingAreas
-                .map((a) => `${a.name} (already in ${a.deliveryCode?.code})`)
-                .join(", ");
-            return Response.json(
-                { error: `Some areas are already assigned: ${conflicting}` },
-                { status: 400 }
-            );
-        }
-
-        // Update: disconnect all, then connect selected
-        const updated = await prisma.deliveryCode.update({
-            where: { id },
-            data: {
-                areas: {
-                    set: areaIds.map((id) => ({ id })),
-                },
-            },
-            include: { areas: true },
-        });
-
-        return Response.json(updated);
-    } catch (error) {
-        return Response.json(
-            { error: "Failed to update delivery code" },
-            { status: 500 }
-        );
-    }
+import {normalizeCode} from "../handlers";
+type Context={params:Promise<{id:string}>};
+export async function PUT(req:Request,{params}:Context) {
+  const {id}=await params;
+  const code=normalizeCode((await req.json()).code);
+  if(!code) return Response.json({error:"Invalid delivery code."},{status:400});
+  try {
+    return Response.json(await prisma.deliveryCode.update({where:{id},data:{code}}));
+  } catch(e){
+    const reason=(e as {code?:string}).code;
+    if(reason==="P2002" || reason==="P2025") return Response.json({error:"Code already exists or was removed."},{status:409});
+    throw e;
+  }
 }
-
-export async function DELETE(req: Request, context: { params: Params }) {
-    const session = await getServerSession();
-    if (!session || session.user.role !== "ADMIN") {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const { id } = await context.params;
-
-    try {
-        // First disconnect all areas (optional, but safer)
-        await prisma.deliveryCode.update({
-            where: { id },
-            data: { areas: { set: [] } },
-        });
-
-        // Then delete the delivery code
-        await prisma.deliveryCode.delete({ where: { id } });
-
-        return Response.json({ message: "Deleted" });
-    } catch (error) {
-        return Response.json(
-            { error: "Failed to delete delivery code" },
-            { status: 500 }
-        );
-    }
+export async function DELETE(_:Request,{params}:Context) {
+  const {id}=await params;
+  return prisma.$transaction(async tx=>{
+    await tx.$queryRaw`SELECT id FROM "DeliveryCode" WHERE id=${id} FOR UPDATE`;
+    const result=await tx.deliveryCode.deleteMany({where:{id,users:{none:{}},orders:{none:{}}}});
+    return result.count?Response.json({ok:true}):Response.json({error:"Only unused delivery codes can be deleted."},{status:409});
+  });
 }

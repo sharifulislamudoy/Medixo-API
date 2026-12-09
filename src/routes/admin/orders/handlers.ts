@@ -1,15 +1,16 @@
-import { getServerSession } from '../../../lib/context';
-import { prisma } from '../../../lib/prisma';
+import { getServerSession } from "../../../lib/context";
+import { prisma } from "../../../lib/prisma";
 
 export async function GET() {
-  try {
-    const session = await getServerSession();
-    if (!session?.user || session.user.role !== 'ADMIN') {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+  const session = await getServerSession();
 
+  if (!session || session.user.role !== "ADMIN") {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
     const orders = await prisma.order.findMany({
-      orderBy: { orderDate: 'desc' },
+      orderBy: { orderDate: "desc" },
       include: {
         items: {
           include: {
@@ -17,14 +18,13 @@ export async function GET() {
               select: {
                 id: true,
                 name: true,
-                image: true,
                 sku: true,
+                image: true,
               },
             },
           },
         },
         deliveryCode: {
-          // 👈 include delivery code
           select: { code: true },
         },
       },
@@ -32,7 +32,10 @@ export async function GET() {
 
     return Response.json({ orders });
   } catch (error) {
-    console.error('Error fetching orders:', error);
-    return Response.json({ error: 'Internal server error' }, { status: 500 });
+    console.error("Error fetching admin orders:", error);
+    return Response.json(
+      { error: "Failed to fetch orders" },
+      { status: 500 }
+    );
   }
 }

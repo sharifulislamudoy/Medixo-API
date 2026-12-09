@@ -79,7 +79,7 @@ export const viewControllers = [
   }),
   endpoint("GET", "views/public-orders-order-findMany", "DELIVERY_BOY", async request => {
     const actor = currentUser.getStore()!;
-    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery area"},{status:403});
+    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery code"},{status:403});
     return Response.json(await queries.readPublicOrdersOrderFindmany(actor));
   }),
   endpoint("GET", "views/public-cash-user-findUnique", "DELIVERY_BOY", async request => {
@@ -88,7 +88,7 @@ export const viewControllers = [
   }),
   endpoint("GET", "views/public-cash-order-findMany", "DELIVERY_BOY", async request => {
     const actor = currentUser.getStore()!;
-    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery area"},{status:403});
+    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery code"},{status:403});
     return Response.json(await queries.readPublicCashOrderFindmany(actor));
   }),
   endpoint("GET", "views/public-delivery-boy-history-user-findUnique", "DELIVERY_BOY", async request => {
@@ -97,7 +97,7 @@ export const viewControllers = [
   }),
   endpoint("GET", "views/public-delivery-boy-history-order-findMany", "DELIVERY_BOY", async request => {
     const actor = currentUser.getStore()!;
-    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery area"},{status:403});
+    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery code"},{status:403});
     return Response.json(await queries.readPublicDeliveryBoyHistoryOrderFindmany(actor));
   }),
   endpoint("GET", "views/public-orders-id-user-findUnique", "DELIVERY_BOY", async request => {
@@ -109,7 +109,7 @@ export const viewControllers = [
     const id = search.get("id");
     if (!id) return Response.json({error:"Missing id"},{status:400});
     const actor = currentUser.getStore()!;
-    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery area"},{status:403});
+    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery code"},{status:403});
     return Response.json(await queries.readPublicOrdersIdOrderFindunique(id, actor));
   }),
   endpoint("GET", "views/public-orders-id-return-user-findUnique", "DELIVERY_BOY", async request => {
@@ -121,7 +121,7 @@ export const viewControllers = [
     const id = search.get("id");
     if (!id) return Response.json({error:"Missing id"},{status:400});
     const actor = currentUser.getStore()!;
-    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery area"},{status:403});
+    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery code"},{status:403});
     return Response.json(await queries.readPublicOrdersIdReturnOrderFindunique(id, actor));
   }),
   endpoint("GET", "views/public-orders-id-missing-order-findUnique", "DELIVERY_BOY", async request => {
@@ -129,7 +129,7 @@ export const viewControllers = [
     const id = search.get("id");
     if (!id) return Response.json({error:"Missing id"},{status:400});
     const actor = currentUser.getStore()!;
-    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery area"},{status:403});
+    if (!actor.deliveryCodeId) return Response.json({error:"No assigned delivery code"},{status:403});
     return Response.json(await queries.readPublicOrdersIdMissingOrderFindunique(id, actor));
   }),
   endpoint("GET", "views/public-orders-id-missing-user-findUnique", "DELIVERY_BOY", async request => {

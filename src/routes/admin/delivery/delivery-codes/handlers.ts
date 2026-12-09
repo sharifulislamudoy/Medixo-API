@@ -1,102 +1,28 @@
 import { prisma } from "../../../../lib/prisma";
-import { getServerSession } from '../../../../lib/context';
 
-export async function GET() {
-  const session = await getServerSession();
-  if (!session || session.user.role !== "ADMIN") {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  try {
-    const deliveryCodes = await prisma.deliveryCode.findMany({
-      orderBy: { createdAt: "desc" },
-      include: {
-        areas: {
-          include: {
-            zone: {
-              include: { city: true },
-            },
-          },
-        },
-        users: {  // 👈 include assigned delivery boys
-          select: { id: true, name: true },
-        },
-      },
-    });
-    return Response.json(deliveryCodes);
-  } catch (error) {
-    return Response.json(
-      { error: "Failed to fetch delivery codes" },
-      { status: 500 }
-    );
-  }
+export async function publicCodes() {
+  return Response.json(await prisma.deliveryCode.findMany({
+    select:{id:true,code:true},orderBy:{code:"asc"}
+  }));
 }
-
-// POST create a new delivery code
-export async function POST(req: Request) {
-  const session = await getServerSession();
-  if (!session || session.user.role !== "ADMIN") {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { areaIds } = await req.json();
-
-  if (!areaIds || !Array.isArray(areaIds) || areaIds.length === 0) {
-    return Response.json(
-      { error: "At least one area must be selected" },
-      { status: 400 }
-    );
-  }
-
+export async function GET() {
+  return Response.json(await prisma.deliveryCode.findMany({
+    select:{id:true,code:true,users:{where:{role:"DELIVERY_BOY"},select:{id:true,name:true}},_count:{select:{orders:true}}},
+    orderBy:{code:"asc"}
+  }));
+}
+export function normalizeCode(raw:unknown){
+  if(typeof raw!=="string") return null;
+  const code=raw.trim().toUpperCase();
+  return /^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(code)?code:null;
+}
+export async function POST(req:Request) {
+  const code=normalizeCode((await req.json()).code);
+  if (!code) return Response.json({error:"Enter a 1–32 character delivery code (letters, numbers, hyphen or underscore)."},{status:400});
   try {
-    // Check if any of the areas are already assigned to another delivery code
-    const conflictingAreas = await prisma.area.findMany({
-      where: {
-        id: { in: areaIds },
-        deliveryCodeId: { not: null },
-      },
-      include: { deliveryCode: true },
-    });
-
-    if (conflictingAreas.length > 0) {
-      const conflicting = conflictingAreas
-        .map((a) => `${a.name} (already in ${a.deliveryCode?.code})`)
-        .join(", ");
-      return Response.json(
-        { error: `Some areas are already assigned: ${conflicting}` },
-        { status: 400 }
-      );
-    }
-
-    // Generate next delivery code
-    const lastCode = await prisma.deliveryCode.findFirst({
-      orderBy: { code: "desc" },
-      select: { code: true },
-    });
-
-    let nextNumber = 1;
-    if (lastCode) {
-      const lastNumber = parseInt(lastCode.code.replace("DC-", ""));
-      nextNumber = lastNumber + 1;
-    }
-    const newCode = `DC-${String(nextNumber).padStart(4, "0")}`;
-
-    // Create delivery code and assign areas
-    const deliveryCode = await prisma.deliveryCode.create({
-      data: {
-        code: newCode,
-        areas: {
-          connect: areaIds.map((id) => ({ id })),
-        },
-      },
-      include: { areas: true },
-    });
-
-    return Response.json(deliveryCode);
-  } catch (error) {
-    return Response.json(
-      { error: "Failed to create delivery code" },
-      { status: 500 }
-    );
+    return Response.json(await prisma.deliveryCode.create({data:{code}}),{status:201});
+  } catch(e){
+    if ((e as {code?:string}).code==="P2002") return Response.json({error:"Delivery code already exists."},{status:409});
+    throw e;
   }
 }

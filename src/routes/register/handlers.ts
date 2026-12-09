@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 
 export async function POST(req: Request) {
   try {
-    const { name, email, phone, password, address, shopName, role, areaId } = await req.json();
+    const { name, email, phone, password, address, shopName, role, deliveryCodeId } = await req.json();
 
     if (typeof password !== "string" || password.length < 8 || password.length > 72) return Response.json({error:"Password must be 8–72 characters"},{status:400});
     if (role !== "SHOP_OWNER") return Response.json({error:"Customer registration only"},{status:400});
@@ -29,7 +29,9 @@ export async function POST(req: Request) {
       );
     }
 
-    // Hash password
+    if (typeof deliveryCodeId !== "string" || !deliveryCodeId || !await prisma.deliveryCode.findUnique({where:{id:deliveryCodeId},select:{id:true}})) {
+      return Response.json({error:"Select a valid delivery code."},{status:400});
+    }
     const hashedPassword = await bcrypt.hash(password, 10);
 
     // Create user
@@ -42,8 +44,7 @@ export async function POST(req: Request) {
         address,
         shopName: shopName || null,
         role: "SHOP_OWNER",
-        // If areaId is provided, connect to that area
-        ...(areaId && { area: { connect: { id: areaId } } }),
+        deliveryCode: { connect: { id: deliveryCodeId } },
       },
     });
 
@@ -55,6 +56,7 @@ export async function POST(req: Request) {
       { status: 201 }
     );
   } catch (error) {
+    if ((error as {code?:string}).code === "P2025") return Response.json({error:"Delivery code no longer available."},{status:409});
     console.error("Registration error:", error);
     return Response.json(
       { error: "Something went wrong" },
