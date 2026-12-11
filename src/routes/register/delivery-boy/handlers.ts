@@ -1,11 +1,13 @@
 import { prisma } from "../../../lib/prisma";
 import bcrypt from "bcryptjs";
+import { passwordError } from "../../../lib/password";
 
 export async function POST(req: Request) {
   try {
     const { name, email, phone, password, vehicle } = await req.json();
 
-    if (typeof password !== "string" || password.length < 8 || password.length > 72) return Response.json({error:"Password must be 8–72 characters"},{status:400});
+    const pwError = passwordError(password);
+    if (pwError) return Response.json({ error: pwError }, { status: 400 });
     // Basic validation
     if (!name || !email || !phone || !password || !vehicle) {
       return Response.json(

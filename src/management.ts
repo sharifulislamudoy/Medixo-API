@@ -2,6 +2,8 @@ import {isRateChecker} from "./lib/analyzeUser";
 import { endpoint } from "./transport";
 import { prisma } from "./lib/prisma";
 import { UserStatus } from "@prisma/client";
+import bcrypt from "bcryptjs";
+import { passwordError } from "./lib/password";
 const invalid = (error:string) => Response.json({error},{status:400});
 async function updateAccount(id:string, status?:UserStatus, deliveryCodeId?:string|null) {
   if (!id || (status !== undefined && !Object.values(UserStatus).includes(status))) return invalid("Invalid account or status");
@@ -42,6 +44,23 @@ export const extraControllers = [
     const {deliveryCodeId}=await req.json();
     if (deliveryCodeId !== null && typeof deliveryCodeId !== "string") return invalid("Select a delivery code");
     return updateAccount((await params).id,undefined,deliveryCodeId);
+  }),
+  // Admin sets a new password for a customer or delivery partner.
+  // All of that user's sessions are deleted, so they are signed out everywhere and must use the new password.
+  endpoint("PATCH","admin/users/:id/password","ADMIN",async (req,{params})=>{
+    const id=(await params).id;
+    const {password}=await req.json();
+    const error=passwordError(password);
+    if(error) return invalid(error);
+    const user=await prisma.user.findUnique({where:{id},select:{role:true}});
+    if(!user) return Response.json({error:"User not found"},{status:404});
+    if(user.role==="ADMIN") return invalid("Admin passwords cannot be changed here");
+    const hashed=await bcrypt.hash(password,10);
+    const [, sessions]=await prisma.$transaction([
+      prisma.user.update({where:{id},data:{password:hashed}}),
+      prisma.session.deleteMany({where:{userId:id}}),
+    ]);
+    return Response.json({ok:true,signedOutSessions:sessions.count});
   }),
   endpoint("POST","admin/vendors","ADMIN",async req=>{
     const {name,shopName,email,phone}=await req.json();

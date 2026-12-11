@@ -9,6 +9,7 @@
     "db:deploy": "prisma migrate deploy",
     "seed": "node --import tsx prisma/seed.ts",
     "seed:products": "node --import tsx prisma/seed-products.ts",
+    "products:delete": "node --import tsx prisma/delete-products.ts",
     "media:sync": "node --import tsx prisma/sync-media.ts",
     "postinstall": "prisma generate"
   },

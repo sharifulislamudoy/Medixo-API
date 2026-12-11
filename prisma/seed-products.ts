@@ -50,6 +50,10 @@ const CATEGORY_MAP: Record<string, ProductCategory> = {
 type Row = { line: number; name: string; brand: string | null; category: ProductCategory; rawCategory: string; cost: number; mrp: number; active: boolean };
 type Priced = Row & { slug: string; sellPrice: number; profitMargin: number; costMargin: number | null; rule: string; flags: string[] };
 
+// SKU = plain zero-padded number ("0001"). Old "SKU-0001" values are still read for numbering.
+const skuNumber = (sku: string) => Number(sku.match(/^(?:SKU-)?(\d+)$/)?.[1] || 0);
+const formatSku = (n: number) => String(n).padStart(4, "0");
+
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
@@ -234,10 +238,10 @@ async function main() {
   const existing = await prisma.product.findMany({ select: { id: true, slug: true, sku: true } });
   const existingBySlug = new Map(existing.map((p) => [p.slug, p.id]));
   const usedSkus = new Set(existing.map((p) => p.sku));
-  let nextSku = existing.reduce((max, p) => Math.max(max, Number(p.sku.match(/^SKU-(\d+)$/)?.[1] || 0)), 0) + 1;
+  let nextSku = existing.reduce((max, p) => Math.max(max, skuNumber(p.sku)), 0) + 1;
   const takeSku = () => {
-    let sku = `SKU-${String(nextSku++).padStart(4, "0")}`;
-    while (usedSkus.has(sku)) sku = `SKU-${String(nextSku++).padStart(4, "0")}`;
+    let sku = formatSku(nextSku++);
+    while (usedSkus.has(sku)) sku = formatSku(nextSku++);
     usedSkus.add(sku);
     return sku;
   };
