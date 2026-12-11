@@ -55,6 +55,7 @@ export async function POST(req: Request) {
         shopName: true,
         address: true,
         phone: true,
+        deliveryCode: { select: { id: true, code: true } },
         area: {
           include: { deliveryCode: true },
         },
@@ -131,7 +132,8 @@ export async function POST(req: Request) {
     }
     deliveryDate.setHours(23, 59, 59, 999);
 
-    const deliveryCodeId = user.area?.deliveryCode?.id || null;
+    // Customer's own delivery code first; the area's code is the old fallback.
+    const deliveryCodeId = user.deliveryCode?.id || user.area?.deliveryCode?.id || null;
 
     // -------------------------------
     // Create order & update stock
@@ -176,7 +178,7 @@ export async function POST(req: Request) {
         orderId: order.id,
         invoiceNo: order.invoiceNo,
         trCode: user.area?.trCode || null,
-        deliveryCode: user.area?.deliveryCode?.code || null,
+        deliveryCode: user.deliveryCode?.code || user.area?.deliveryCode?.code || null,
       },
       { status: 201 }
     );

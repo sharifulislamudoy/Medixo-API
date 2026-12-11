@@ -196,6 +196,7 @@ export class BoardController {
             requiredQuantity: true,
             remaining: true,
             currentRate: true,
+            product: { select: { image: true, stock: { select: { quantity: true } } } },
             offers: {
               orderBy: { createdAt: "desc" },
               select: {
@@ -268,6 +269,7 @@ export class BoardController {
             requiredQuantity: true,
             remaining: true,
             currentRate: true,
+            product: { select: { brand: { select: { name: true } } } },
           },
         },
       },
@@ -276,7 +278,8 @@ export class BoardController {
     const { vendor } = await vendorSession(req);
     return {
       vendorName: vendor.name,
-      items: board!.items,
+      // Company (brand) is sent so suppliers can filter the list
+      items: board!.items.map(({ product, ...item }) => ({ ...item, company: product?.brand?.name ?? null })),
       expiresAt: board!.expiresAt,
     };
   }

@@ -162,7 +162,10 @@ export class SupplierAccounts {
     if (!Number.isSafeInteger(b.quantity) || b.quantity < 1)
       throw new BadRequestException("Enter a positive whole quantity.");
     return prisma.$transaction(async (tx) => {
-      const offer = await tx.supplierOffer.findUnique({ where: { id } });
+      const offer = await tx.supplierOffer.findUnique({
+        where: { id },
+        include: { item: { select: { productId: true } } },
+      });
       if (!offer) throw new NotFoundException();
       await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${offer.vendorId} FOR UPDATE`;
       const existing = await tx.supplierEntry.findUnique({
@@ -179,7 +182,7 @@ export class SupplierAccounts {
       });
       if ((received._sum.quantity ?? 0) + b.quantity > offer.quantity)
         throw new ConflictException("Received quantity exceeds the offer.");
-      return tx.supplierEntry.create({
+      const entry = await tx.supplierEntry.create({
         data: {
           id: requestId,
           actorId,
@@ -190,6 +193,15 @@ export class SupplierAccounts {
         },
         select: { id: true },
       });
+      // Received goods go into stock (e.g. -20 + 15 received = -5).
+      // Same transaction as the receipt, and a retried request returns above, so stock is added exactly once.
+      const stock = await tx.stock.upsert({
+        where: { productId: offer.item.productId },
+        update: { quantity: { increment: b.quantity } },
+        create: { productId: offer.item.productId, quantity: b.quantity },
+        select: { quantity: true },
+      });
+      return { ...entry, stock: stock.quantity };
     });
   }
 

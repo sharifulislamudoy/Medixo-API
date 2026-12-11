@@ -23,8 +23,9 @@ async function updateAccount(id:string, status?:UserStatus, deliveryCodeId?:stri
     if(!assigned && (status==="APPROVED" || user.role==="SHOP_OWNER" && deliveryCodeId===null))
       return invalid("Assign a delivery code first.");
     await tx.user.update({where:{id},data:{status,deliveryCodeId}});
+    // Open orders follow the customer's current code (shipped orders stay with their delivery partner).
     if(user.role==="SHOP_OWNER" && deliveryCodeId)
-      await tx.order.updateMany({where:{userId:id,deliveryCodeId:null,status:{in:["PENDING","PROCESSING"]}},data:{deliveryCodeId}});
+      await tx.order.updateMany({where:{userId:id,status:{in:["PENDING","PROCESSING"]}},data:{deliveryCodeId}});
     return Response.json({ok:true});
   });
 }

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   HttpException,
+  NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
@@ -73,6 +74,23 @@ export async function sendCode(email: string) {
   const code = randomInt(1000000).toString().padStart(6, "0");
   const nonce = randomBytes(16).toString("hex");
   const hash = signature(email, nonce, code);
+  // A supplier whose profile email matches but who was never given bid access
+  // gets it automatically, so the email saved on the vendor is enough to sign in.
+  const known = await prisma.vendor.findUnique({ where: { bidEmail: email }, select: { id: true } });
+  if (!known) {
+    const byProfile = await prisma.vendor.findMany({
+      where: { bidEmail: null, email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+      take: 2,
+    });
+    if (byProfile.length === 1) {
+      await prisma.vendor.updateMany({ where: { id: byProfile[0].id, bidEmail: null }, data: { bidEmail: email } });
+    } else {
+      throw new NotFoundException(
+        "This email is not registered for supplier access. Ask Medixo to add it to your supplier profile.",
+      );
+    }
+  }
   const id = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Vendor" WHERE "bidEmail"=${email} FOR UPDATE`;
     const vendor = await tx.vendor.findUnique({ where: { bidEmail: email } });
@@ -119,7 +137,9 @@ export async function sendCode(email: string) {
           code +
           ". It expires in 10 minutes. Do not share this code.",
       });
-    } catch {
+    } catch (error) {
+      // Shows the real Gmail error (e.g. "Invalid login: 535 ...") in the backend terminal
+      console.error("[supplier OTP] Gmail send failed:", error instanceof Error ? error.message : error);
       await prisma.vendor.updateMany({
         where: { id, otpNonce: nonce },
         data: clearCode,
@@ -131,7 +151,7 @@ export async function sendCode(email: string) {
   }
   return {
     message:
-      "If this email is enabled, a code will arrive. Check your spam folder too.",
+      "A 6-digit code has been sent to your email. Check your spam folder too.",
   };
 }
 
