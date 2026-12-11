@@ -31,6 +31,10 @@ enum ProductCategory {
   CARDIAC
   INJECTABLE
   MEDI_DEVICE
+  EYE_DROPS
+  CONDOMS
+  UPDATE_CAMPAIGN
+  SOAP_SHAMPOO
   OTHER
 }
 
@@ -152,12 +156,14 @@ model Product {
   brandId           String?
   brand             Brand?            @relation(fields: [brandId], references: [id])
   image             String
-  description       String            @db.Text
+  /// Deprecated: no longer used by any panel. Kept nullable so existing data is not lost.
+  description       String?           @db.Text
   sellPrice         Float
   costPrice         Float
   nextPurchasePrice Float?
   profitMargin      Float
-  costMargin        Float? 
+  /// Shown as "Purchase Discount (%)" in the admin panel: (MRP - Cost) / MRP x 100
+  costMargin        Float?
   status            Boolean           @default(true)
   availability      Boolean           @default(true)
   createdAt         DateTime          @default(now())
@@ -447,4 +453,33 @@ model SupplierEntry {
   createdAt DateTime @default(now())
   @@index([vendorId,createdAt])
   @@index([offerId])
+}
+
+model MediaFolder {
+  id        String        @id @default(cuid())
+  name      String
+  parentId  String?
+  parent    MediaFolder?  @relation("MediaFolderTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children  MediaFolder[] @relation("MediaFolderTree")
+  media     Media[]
+  createdAt DateTime      @default(now())
+
+  @@index([parentId])
+}
+
+model Media {
+  id        String       @id @default(cuid())
+  url       String       @unique
+  publicId  String?      @unique
+  fileName  String
+  format    String?
+  width     Int?
+  height    Int?
+  bytes     Int?
+  folderId  String?
+  folder    MediaFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  createdAt DateTime     @default(now())
+
+  @@index([folderId, createdAt])
+  @@index([fileName])
 }

@@ -40,16 +40,16 @@ export async function POST(req: Request) {
     genericName,
     brandName,
     image,
-    description,
     costPrice,
     profitMargin,
-    costMargin,       // 👈 NEW
+    costMargin,       // shown as "Purchase Discount (%)" in the admin panel
     stock,
   } = await req.json();
 
-  if (!name || !category || !mrp || !image || !description || !costPrice || profitMargin === undefined || stock === undefined) {
+  if (!name || !category || !mrp || !image || !costPrice || profitMargin === undefined) {
     return Response.json({ error: "Missing required fields" }, { status: 400 });
   }
+  const stockQuantity = Math.max(0, parseInt(stock ?? "0", 10) || 0); // defaults to 0
 
   const cost = parseFloat(costPrice);
   const margin = parseFloat(profitMargin);
@@ -90,7 +90,6 @@ export async function POST(req: Request) {
         genericId,
         brandId,
         image,
-        description,
         costPrice: cost,
         profitMargin: margin,
         costMargin: costMargin ? parseFloat(costMargin) : null,   // 👈 store
@@ -102,12 +101,12 @@ export async function POST(req: Request) {
     await tx.stock.create({
       data: {
         productId: newProduct.id,
-        quantity: parseInt(stock, 10),
+        quantity: stockQuantity,
       },
     });
 
     return newProduct;
   });
 
-  return Response.json({ ...product, stock: parseInt(stock, 10) });
+  return Response.json({ ...product, stock: stockQuantity });
 }

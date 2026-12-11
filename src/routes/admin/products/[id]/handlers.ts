@@ -21,10 +21,9 @@ export async function PUT(
     genericName,
     brandName,
     image,
-    description,
     costPrice,
     profitMargin,
-    costMargin,         // 👈 NEW
+    costMargin,         // shown as "Purchase Discount (%)" in the admin panel
     status,
     availability,
     stock,
@@ -70,7 +69,8 @@ export async function PUT(
 
     const finalCost = costPrice !== undefined ? parseFloat(costPrice) : currentProduct.costPrice;
     const finalMargin = profitMargin !== undefined ? parseFloat(profitMargin) : currentProduct.profitMargin;
-    const computedSellPrice = finalCost * (1 + finalMargin / 100);
+    // Cost 0 means "cost not known yet" (e.g. imported from Excel) -> keep the current sell price instead of making it 0.
+    const computedSellPrice = finalCost > 0 ? finalCost * (1 + finalMargin / 100) : currentProduct.sellPrice;
 
     const product = await tx.product.update({
       where: { id },
@@ -82,7 +82,6 @@ export async function PUT(
         genericId,
         brandId,
         image,
-        description,
         costPrice: costPrice !== undefined ? parseFloat(costPrice) : undefined,
         profitMargin: profitMargin !== undefined ? parseFloat(profitMargin) : undefined,
         costMargin: costMargin !== undefined ? parseFloat(costMargin) : undefined,  // 👈 update

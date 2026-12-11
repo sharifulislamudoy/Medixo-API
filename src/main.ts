@@ -9,9 +9,10 @@ import { AuthController } from "./auth.controller";
 import { extraControllers } from "./management";
 import { viewControllers } from "./views";
 import { prisma } from "./lib/prisma";
+import { MediaController } from "./media.controller";
 @Controller("health")
 class HealthController { @Get() async health() { await prisma.$queryRaw`SELECT 1`; return {ok:true}; } }
-@Module({controllers:[SupplierAccounts,BoardController,HealthController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
+@Module({controllers:[SupplierAccounts,BoardController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
 class AppModule {}
 async function bootstrap() {
   process.env.TZ ||= "Asia/Dhaka";

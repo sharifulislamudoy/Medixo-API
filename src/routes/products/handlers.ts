@@ -13,7 +13,6 @@ export async function GET() {
         mrp: true,
         sellPrice: true,
         image: true,
-        description: true,
         availability: true,
         generic: { select: { name: true } },
         brand: { select: { name: true } },

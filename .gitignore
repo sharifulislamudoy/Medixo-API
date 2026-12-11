@@ -44,3 +44,6 @@ next-env.d.ts
 
 !.env.example
 dist/
+
+# product seed review output
+seed-products-report.csv

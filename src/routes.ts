@@ -24,7 +24,6 @@ import * as handler27 from "./routes/delivery/cash/summary/handlers";
 import * as handler28 from "./routes/delivery/history/handlers";
 import * as handler29 from "./routes/deliveryboy/earnings/handlers";
 import * as handler30 from "./routes/deliveryboy/orders/handlers";
-import * as handler31 from "./routes/generate-description/handlers";
 import * as handler32 from "./routes/generics/handlers";
 import * as handler33 from "./routes/home-sections/handlers";
 import * as handler34 from "./routes/marquee/visible/handlers";
@@ -97,7 +96,6 @@ export const routeControllers = [
   endpoint("GET", "delivery/history", "DELIVERY_BOY", handler28.GET),
   endpoint("GET", "deliveryboy/earnings", "DELIVERY_BOY", handler29.GET),
   endpoint("GET", "deliveryboy/orders", "DELIVERY_BOY", handler30.GET),
-  endpoint("POST", "generate-description", "ADMIN", handler31.POST),
   endpoint("GET", "generics", "ALL", handler32.GET),
   endpoint("GET", "home-sections", "ALL", handler33.GET),
   endpoint("GET", "marquee/visible", "ALL", handler34.GET),

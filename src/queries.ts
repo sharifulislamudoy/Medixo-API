@@ -25,7 +25,6 @@ export async function readPublicProductsSlugProductFindunique(slug: string) {
     where: { slug, status:true },
     select: {
       name: true,
-      description: true,
       image: true,
       brand: { select: { name: true } },
       generic: { select: { name: true } },
@@ -48,7 +47,7 @@ export async function readPublicProductsSlugProductFindmany(genericId: string, c
       status: true,
     },
     select: { id:true, name:true, slug:true, category:true, image:true, mrp:true, sellPrice:true,
-      description:true, availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
+      availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
       generic:{select:{name:true}}, stock:{select:{quantity:true}} },
     take: 10,
   });
@@ -63,7 +62,7 @@ export async function readPublicProductsSlugProductFindmany2(genericId: string, 
       genericId: { not: genericId },
     },
     select: { id:true, name:true, slug:true, category:true, image:true, mrp:true, sellPrice:true,
-      description:true, availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
+      availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
       generic:{select:{name:true}}, stock:{select:{quantity:true}} },
     take: 10,
   });
@@ -73,7 +72,7 @@ export async function readPublicProductsSlugProductFindunique3(slug: string) {
   return prisma.product.findUnique({
     where: { slug, status:true },
     select: { id:true, name:true, slug:true, category:true, image:true, mrp:true, sellPrice:true,
-      description:true, availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
+      availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
       generic:{select:{name:true}}, stock:{select:{quantity:true}} },
   });
 }
