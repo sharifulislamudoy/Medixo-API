@@ -12,7 +12,7 @@ export async function authenticate(req: Incoming) {
   if (!value?.startsWith("Bearer ")) throw new UnauthorizedException();
   const record = await prisma.session.findUnique({
     where: { token: digest(value.slice(7)) },
-    select: { createdAt: true, user: { select: { id:true, name:true, email:true, role:true, status:true, deliveryCodeId:true } } }
+    select: { createdAt: true, user: { select: { id:true, name:true, email:true, phone:true, shopName:true, role:true, status:true, deliveryCodeId:true } } }
   });
   if (!record || record.createdAt.getTime() + lifetime <= Date.now() || record.user.status !== "APPROVED")
     throw new UnauthorizedException();

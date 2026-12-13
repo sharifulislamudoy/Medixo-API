@@ -1,4 +1,5 @@
 import { prisma } from "../../../lib/prisma";
+import { moveStock } from "../../../lib/stock";
 import { getServerSession } from '../../../lib/context';
 import { generateNextSKU } from "../../../lib/sku";
 import { slugify, generateUniqueSlug } from "../../../lib/slugify";
@@ -98,12 +99,9 @@ export async function POST(req: Request) {
       include: { generic: true, brand: true },
     });
 
-    await tx.stock.create({
-      data: {
-        productId: newProduct.id,
-        quantity: stockQuantity,
-      },
-    });
+    await tx.stock.create({ data: { productId: newProduct.id, quantity: 0 } });
+    // Starting stock is booked as the opening entry in stock history
+    await moveStock(tx, { productId: newProduct.id, change: stockQuantity, type: "OPENING", note: "Opening stock" });
 
     return newProduct;
   });

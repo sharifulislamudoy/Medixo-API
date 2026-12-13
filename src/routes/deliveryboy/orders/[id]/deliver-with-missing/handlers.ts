@@ -1,5 +1,6 @@
 import { getServerSession } from '../../../../../lib/context';
 import { prisma } from "../../../../../lib/prisma";
+import { moveStock, customerLabel } from "../../../../../lib/stock";
 
 export async function POST(
   req: Request,
@@ -94,9 +95,13 @@ export async function POST(
             },
           });
           // Return the missing quantity to stock (since it wasn't actually shipped)
-          await tx.stock.update({
-            where: { productId: reqItem.productId },
-            data: { quantity: { increment: reqItem.missingQuantity } },
+          await moveStock(tx, {
+            productId: reqItem.productId,
+            change: reqItem.missingQuantity,
+            type: "MISSING",
+            reference: order.invoiceNo,
+            party: customerLabel(order),
+            note: "Missing at delivery",
           });
         }
       }

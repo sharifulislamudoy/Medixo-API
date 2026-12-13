@@ -1,5 +1,6 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from '../../../lib/prisma';
+import { moveStock, customerLabel } from "../../../lib/stock";
 
 // GET order details
 export async function GET(
@@ -90,9 +91,13 @@ export async function PATCH(
 
       // Restore stock for each item
       for (const item of order.items) {
-        await tx.stock.update({
-          where: { productId: item.productId },
-          data: { quantity: { increment: item.quantity } },
+        await moveStock(tx, {
+          productId: item.productId,
+          change: item.quantity,
+          type: "SELL_CANCEL",
+          reference: order.invoiceNo,
+          party: customerLabel(order),
+          note: "Cancelled by customer",
         });
       }
     });
@@ -165,60 +170,54 @@ export async function PUT(
       }
     }
 
-    // Calculate stock adjustments and new total
+    // New total (original prices are kept)
     let newTotal = 0;
-    const updates = [];
-
     for (const reqItem of items) {
-      const existing = existingItemsMap.get(reqItem.productId)!;
-      const quantityDiff = reqItem.quantity - existing.quantity;
-
-      // Stock update: decrement by difference (negative diff means add back stock)
-      if (quantityDiff !== 0) {
-        updates.push(
-          prisma.stock.update({
-            where: { productId: reqItem.productId },
-            data: { quantity: { decrement: quantityDiff } }, // if diff positive, stock decreases; if negative, stock increases
-          })
-        );
-      }
-
-      // Update order item quantity and price (keep original price)
-      newTotal += existing.price * reqItem.quantity;
-
-      updates.push(
-        prisma.orderItem.update({
-          where: { id: existing.id },
-          data: { quantity: reqItem.quantity },
-        })
-      );
+      newTotal += existingItemsMap.get(reqItem.productId)!.price * reqItem.quantity;
     }
-
-    // If any item was completely removed (quantity 0), delete it
     const removedItems = order.items.filter(
       (item) => !items.some((ri: any) => ri.productId === item.productId)
     );
-    for (const removed of removedItems) {
-      // Restore stock for removed item
-      updates.push(
-        prisma.stock.update({
-          where: { productId: removed.productId },
-          data: { quantity: { increment: removed.quantity } },
-        })
-      );
-      updates.push(prisma.orderItem.delete({ where: { id: removed.id } }));
-    }
+    const party = customerLabel(order);
 
-    // Update order total
-    updates.push(
-      prisma.order.update({
+    await prisma.$transaction(async (tx) => {
+      // Claim this version first: fails if the order changed or is no longer pending
+      await tx.order.update({
         where: { id, updatedAt:order.updatedAt, status:"PENDING" },
         data: { totalAmount: newTotal, updatedAt:new Date(Math.max(Date.now(),order.updatedAt.getTime()+1)) },
-      })
-    );
+      });
 
-    // Execute all updates in a transaction
-    await prisma.$transaction(updates);
+      for (const reqItem of items) {
+        const existing = existingItemsMap.get(reqItem.productId)!;
+        const quantityDiff = reqItem.quantity - existing.quantity;
+        // More quantity takes stock, less quantity gives it back
+        await moveStock(tx, {
+          productId: reqItem.productId,
+          change: -quantityDiff,
+          type: "SELL_EDIT",
+          reference: order.invoiceNo,
+          party,
+          note: "Order edited by customer",
+        });
+        await tx.orderItem.update({
+          where: { id: existing.id },
+          data: { quantity: reqItem.quantity },
+        });
+      }
+
+      // Items removed from the order go back to stock
+      for (const removed of removedItems) {
+        await moveStock(tx, {
+          productId: removed.productId,
+          change: removed.quantity,
+          type: "SELL_EDIT",
+          reference: order.invoiceNo,
+          party,
+          note: "Removed from order by customer",
+        });
+        await tx.orderItem.delete({ where: { id: removed.id } });
+      }
+    });
 
     return Response.json({ message: 'Order updated successfully' });
   } catch (error) {

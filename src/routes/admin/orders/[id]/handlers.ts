@@ -1,5 +1,6 @@
 import { getServerSession } from '../../../../lib/context';
 import { prisma } from '../../../../lib/prisma';
+import { moveStock, customerLabel } from "../../../../lib/stock";
 
 // GET single order
 export async function GET(
@@ -72,13 +73,10 @@ export async function PUT(
 
     await prisma.$transaction(async (tx) => {
       const existingItems = order.items;
-
-      // Restore stock for existing items
+      // Net change per product (old quantity vs new quantity) is booked once in stock history
+      const netChange = new Map<string, number>();
       for (const existing of existingItems) {
-        await tx.stock.update({
-          where: { productId: existing.productId },
-          data: { quantity: { increment: existing.quantity } },
-        });
+        netChange.set(existing.productId, (netChange.get(existing.productId) || 0) + existing.quantity);
       }
 
       // Delete all existing order items
@@ -95,10 +93,7 @@ export async function PUT(
 
         newTotal += product.sellPrice * item.quantity;
 
-        await tx.stock.update({
-          where: { productId: item.productId },
-          data: { quantity: { decrement: item.quantity } },
-        });
+        netChange.set(item.productId, (netChange.get(item.productId) || 0) - item.quantity);
 
         await tx.orderItem.create({
           data: {
@@ -107,6 +102,17 @@ export async function PUT(
             quantity: item.quantity,
             price: product.sellPrice,
           },
+        });
+      }
+
+      for (const [productId, change] of netChange) {
+        await moveStock(tx, {
+          productId,
+          change,
+          type: "SELL_EDIT",
+          reference: order.invoiceNo,
+          party: customerLabel(order),
+          note: "Order edited by admin",
         });
       }
 
@@ -176,11 +182,15 @@ export async function DELETE(
 
       if (!order) throw new Error('Order not found');
 
-      // Revert stock for each item
+      // Put back only what is still out: returned and missing quantities were restocked already
       for (const item of order.items) {
-        await tx.stock.update({
-          where: { productId: item.productId },
-          data: { quantity: { increment: item.quantity } },
+        await moveStock(tx, {
+          productId: item.productId,
+          change: item.quantity - item.returnedQuantity - item.missingQuantity,
+          type: "SELL_CANCEL",
+          reference: order.invoiceNo,
+          party: customerLabel(order),
+          note: "Order deleted by admin",
         });
       }
 

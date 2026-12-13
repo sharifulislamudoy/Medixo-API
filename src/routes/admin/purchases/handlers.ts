@@ -1,5 +1,6 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from "../../../lib/prisma";
+import { moveStock } from "../../../lib/stock";
 
 async function generatePurchaseNo() {
   const count = await prisma.purchase.count();
@@ -77,6 +78,7 @@ export async function POST(req: Request) {
         },
       });
 
+      const supplierName = (await tx.vendor.findUnique({ where: { id: supplierId }, select: { name: true } }))?.name ?? null;
       for (const item of items) {
         const { productId, quantity, costPrice, profitMargin, costMargin, mrp, nextPurchasePrice } = item;
         const sellPrice = costPrice * (1 + profitMargin / 100);
@@ -96,10 +98,12 @@ export async function POST(req: Request) {
           },
         });
 
-        await tx.stock.upsert({
-          where: { productId },
-          update: { quantity: { increment: quantity } },
-          create: { productId, quantity },
+        await moveStock(tx, {
+          productId,
+          change: quantity,
+          type: "PURCHASE",
+          reference: purchase.purchaseNo,
+          party: supplierName,
         });
 
         if (updateProductDefaults === true) {

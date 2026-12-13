@@ -169,10 +169,41 @@ model Product {
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
   stock             Stock?
+  stockMovements    StockMovement[]
   orderItems        OrderItem[]
   purchaseItems     PurchaseItem[]
   procurementItems  ProcurementItem[]
   homeSectionProducts HomeSectionProduct[]
+}
+
+enum StockMovementType {
+  OPENING
+  SELL
+  SELL_EDIT
+  SELL_CANCEL
+  SELL_RETURN
+  MISSING
+  PURCHASE
+  PURCHASE_EDIT
+  PURCHASE_DELETE
+  SUPPLIER_RECEIVE
+  ADJUSTMENT
+}
+
+/// Every stock change, with the balance right after it (product stock history).
+model StockMovement {
+  id        String            @id @default(cuid())
+  productId String
+  product   Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  type      StockMovementType
+  change    Int
+  balance   Int
+  reference String?
+  party     String?
+  note      String?
+  createdAt DateTime          @default(now())
+
+  @@index([productId, createdAt])
 }
 
 model Stock {

@@ -1,4 +1,5 @@
 import { prisma } from "../../../../lib/prisma";
+import { setStock } from "../../../../lib/stock";
 
 import { getServerSession } from '../../../../lib/context';
 import { slugify, generateUniqueSlug } from "../../../../lib/slugify";
@@ -92,12 +93,9 @@ export async function PUT(
       include: { generic: true, brand: true },
     });
 
-    if (stock !== undefined) {
-      await tx.stock.upsert({
-        where: { productId: id },
-        update: { quantity: parseInt(stock, 10) },
-        create: { productId: id, quantity: parseInt(stock, 10) },
-      });
+    if (stock !== undefined && stock !== "" && !Number.isNaN(parseInt(stock, 10))) {
+      // Records the difference in stock history as a manual adjustment
+      await setStock(tx, id, parseInt(stock, 10), "Edited in product form");
     }
 
     return product;

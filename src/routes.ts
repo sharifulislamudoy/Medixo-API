@@ -50,6 +50,7 @@ import * as handler64 from "./routes/admin/orders/[id]/handlers";
 import * as handler65 from "./routes/admin/procurement/[id]/assign/handlers";
 import * as handler66 from "./routes/admin/procurement/[id]/handlers";
 import * as handler67 from "./routes/admin/products/[id]/handlers";
+import * as handlerStockHistory from "./routes/admin/products/[id]/stock-history/handlers";
 import * as handler68 from "./routes/admin/promotion-modal/[id]/handlers";
 import * as handler69 from "./routes/admin/purchases/[id]/pay/handlers";
 import * as handler70 from "./routes/admin/purchases/[id]/handlers";
@@ -134,6 +135,7 @@ export const routeControllers = [
   endpoint("GET", "admin/procurement/:id", "ADMIN", handler66.GET),
   endpoint("PUT", "admin/procurement/:id", "ADMIN", handler66.PUT),
   endpoint("DELETE", "admin/procurement/:id", "ADMIN", handler66.DELETE),
+  endpoint("GET", "admin/products/:id/stock-history", "ADMIN", handlerStockHistory.GET),
   endpoint("PUT", "admin/products/:id", "ADMIN", handler67.PUT),
   endpoint("DELETE", "admin/products/:id", "ADMIN", handler67.DELETE),
   endpoint("PUT", "admin/promotion-modal/:id", "ADMIN", handler68.PUT),

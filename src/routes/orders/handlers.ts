@@ -2,6 +2,7 @@
 
 import { getServerSession } from '../../lib/context';
 import { prisma } from '../../lib/prisma';
+import { moveStock, customerLabel } from "../../lib/stock";
 
 export async function POST(req: Request) {
   try {
@@ -100,7 +101,7 @@ export async function POST(req: Request) {
     const orderItemsData = items.map((item: any) => {
       const product = productMap.get(item.id);
       if (!product) throw new Error(`Product ${item.id} not found`);
-      if (!product.status || !product.availability) {
+      if (!product.status) {
         throw new Error(`Product ${product.name} is not available`);
       }
       const price = product.sellPrice;
@@ -163,10 +164,12 @@ export async function POST(req: Request) {
       });
 
       for (const item of items) {
-        await tx.stock.upsert({
-          where: { productId: item.id },
-          update: { quantity: { decrement: item.quantity } },
-          create: { productId: item.id, quantity: -item.quantity },
+        await moveStock(tx, {
+          productId: item.id,
+          change: -item.quantity,
+          type: "SELL",
+          reference: invoiceNo,
+          party: customerLabel(newOrder),
         });
       }
 

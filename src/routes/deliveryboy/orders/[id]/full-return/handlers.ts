@@ -1,5 +1,6 @@
 import { getServerSession } from '../../../../../lib/context';
 import { prisma } from "../../../../../lib/prisma";
+import { moveStock, customerLabel } from "../../../../../lib/stock";
 
 export async function POST(
   req: Request,
@@ -70,9 +71,13 @@ export async function POST(
               returnedQuantity: { increment: toReturn },
             },
           });
-          await tx.stock.update({
-            where: { productId: item.productId },
-            data: { quantity: { increment: toReturn } },
+          await moveStock(tx, {
+            productId: item.productId,
+            change: toReturn,
+            type: "SELL_RETURN",
+            reference: order.invoiceNo,
+            party: customerLabel(order),
+            note: "Full order returned",
           });
         }
       }

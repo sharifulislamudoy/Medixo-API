@@ -13,6 +13,7 @@ import {
 import { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
+import { moveStock } from "../lib/stock";
 import { authenticate } from "../transport";
 import { vendorSession } from "./vendor-auth";
 
@@ -164,7 +165,7 @@ export class SupplierAccounts {
     return prisma.$transaction(async (tx) => {
       const offer = await tx.supplierOffer.findUnique({
         where: { id },
-        include: { item: { select: { productId: true } } },
+        include: { item: { select: { productId: true, procurement: { select: { prNumber: true } } } } },
       });
       if (!offer) throw new NotFoundException();
       await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${offer.vendorId} FOR UPDATE`;
@@ -195,13 +196,14 @@ export class SupplierAccounts {
       });
       // Received goods go into stock (e.g. -20 + 15 received = -5).
       // Same transaction as the receipt, and a retried request returns above, so stock is added exactly once.
-      const stock = await tx.stock.upsert({
-        where: { productId: offer.item.productId },
-        update: { quantity: { increment: b.quantity } },
-        create: { productId: offer.item.productId, quantity: b.quantity },
-        select: { quantity: true },
+      const stock = await moveStock(tx, {
+        productId: offer.item.productId,
+        change: b.quantity,
+        type: "SUPPLIER_RECEIVE",
+        reference: offer.item.procurement.prNumber,
+        party: offer.vendorName,
       });
-      return { ...entry, stock: stock.quantity };
+      return { ...entry, stock };
     });
   }
 

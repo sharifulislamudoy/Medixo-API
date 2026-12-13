@@ -1,5 +1,6 @@
 import { getServerSession } from '../../../../lib/context';
 import { prisma } from "../../../../lib/prisma";
+import { moveStock } from "../../../../lib/stock";
 
 export async function GET(
   req: Request,
@@ -59,12 +60,10 @@ export async function PUT(
       });
       if (!existing) throw new Error("Purchase not found");
 
-      // Revert stock
+      // Net change per product (new quantity - old quantity) is booked once in stock history
+      const netChange = new Map<string, number>();
       for (const oldItem of existing.items) {
-        await tx.stock.update({
-          where: { productId: oldItem.productId },
-          data: { quantity: { decrement: oldItem.quantity } },
-        });
+        netChange.set(oldItem.productId, (netChange.get(oldItem.productId) || 0) - oldItem.quantity);
       }
 
       await tx.purchaseItem.deleteMany({ where: { purchaseId: id } });
@@ -117,10 +116,7 @@ export async function PUT(
           },
         });
 
-        await tx.stock.update({
-          where: { productId },
-          data: { quantity: { increment: quantity } },
-        });
+        netChange.set(productId, (netChange.get(productId) || 0) + quantity);
 
         if (updateProductDefaults === true) {
           await tx.product.update({
@@ -135,6 +131,17 @@ export async function PUT(
             },
           });
         }
+      }
+      const supplierName = (await tx.vendor.findUnique({ where: { id: updatedPurchase.supplierId }, select: { name: true } }))?.name ?? null;
+      for (const [productId, change] of netChange) {
+        await moveStock(tx, {
+          productId,
+          change,
+          type: "PURCHASE_EDIT",
+          reference: updatedPurchase.purchaseNo,
+          party: supplierName,
+          note: "Purchase edited",
+        });
       }
       return updatedPurchase;
     });
@@ -159,13 +166,17 @@ export async function DELETE(
     await prisma.$transaction(async (tx) => {
       const purchase = await tx.purchase.findUnique({
         where: { id },
-        include: { items: true },
+        include: { items: true, supplier: { select: { name: true } } },
       });
       if (!purchase) throw new Error("Purchase not found");
       for (const item of purchase.items) {
-        await tx.stock.update({
-          where: { productId: item.productId },
-          data: { quantity: { decrement: item.quantity } },
+        await moveStock(tx, {
+          productId: item.productId,
+          change: -item.quantity,
+          type: "PURCHASE_DELETE",
+          reference: purchase.purchaseNo,
+          party: purchase.supplier?.name ?? null,
+          note: "Purchase deleted",
         });
       }
       await tx.purchase.delete({ where: { id } });
