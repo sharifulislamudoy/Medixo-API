@@ -1,5 +1,6 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from "../../../lib/prisma";
+import { protectPrice, updateReferenceCost } from "../../../lib/pricing";
 import { moveStock } from "../../../lib/stock";
 
 async function generatePurchaseNo() {
@@ -109,15 +110,19 @@ export async function POST(req: Request) {
         if (updateProductDefaults === true) {
           await tx.product.update({
             where: { id: productId },
+            // Purchase info (MRP and this purchase's cost)
             data: {
               costPrice,
-              profitMargin,
-              costMargin: costMargin ?? profitMargin,
-              sellPrice,
+              costMargin: mrp ? Math.round(((mrp - costPrice) / mrp) * 10000) / 100 : undefined,
               nextPurchasePrice: nextPurchasePrice ?? null,
               mrp: mrp ?? undefined,
             },
           });
+          // the new cost may leave the price under the minimum profit: raise it automatically
+          await protectPrice(tx, productId);
+        } else {
+          // A real buy: the reference cost moves towards this rate (the sell price does not change)
+          await updateReferenceCost(tx, productId, costPrice);
         }
       }
       return purchase;

@@ -10,6 +10,7 @@ export async function GET() {
       where: { isVisible: true },
       include: {
         products: {
+          where: { product: { status: true } },
           include: {
             product: {
               select: {
@@ -100,7 +101,8 @@ export async function GET() {
       id: section.id,
       title: section.title,
       description: section.description,
-      products: section.products.map(sp => ({
+      // hidden products and products without a price are not shown to customers
+      products: section.products.filter(sp => sp.product.sellPrice > 0).map(sp => ({
         ...sp.product,
         discount:
           sp.product.mrp > sp.product.sellPrice

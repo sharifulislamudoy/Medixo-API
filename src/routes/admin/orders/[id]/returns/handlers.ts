@@ -17,7 +17,7 @@ export async function GET(
       where: { id },
       include: {
         items: {
-          where: { returnedQuantity: { gt: 0 } },
+          where: { OR: [{ returnedQuantity: { gt: 0 } }, { faultReturnQuantity: { gt: 0 } }] },
           include: { product: { select: { name: true, image: true } } },
         },
       },
@@ -30,9 +30,12 @@ export async function GET(
     const returnedItems = order.items.map((item) => ({
       productName: item.product.name,
       productImage: item.product.image,
-      returnedQuantity: item.returnedQuantity,
+      // customer's own returns + returns caused by our mistake
+      returnedQuantity: item.returnedQuantity + item.faultReturnQuantity,
+      customerReturned: item.returnedQuantity,
+      ourFaultReturned: item.faultReturnQuantity,
       price: item.price,
-      total: item.returnedQuantity * item.price,
+      total: (Math.round(item.price * 100) * (item.returnedQuantity + item.faultReturnQuantity)) / 100,
     }));
 
     return Response.json({ returnedItems });

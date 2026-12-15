@@ -1,3 +1,4 @@
+import { protectPrice } from "../../../../lib/pricing";
 import { getServerSession } from '../../../../lib/context';
 import { prisma } from "../../../../lib/prisma";
 import { moveStock } from "../../../../lib/stock";
@@ -121,15 +122,16 @@ export async function PUT(
         if (updateProductDefaults === true) {
           await tx.product.update({
             where: { id: productId },
+            // Purchase info (MRP and this purchase's cost)
             data: {
               costPrice,
-              profitMargin,
-              costMargin: costMargin ?? profitMargin,
-              sellPrice,
+              costMargin: mrp ? Math.round(((mrp - costPrice) / mrp) * 10000) / 100 : undefined,
               nextPurchasePrice: nextPurchasePrice ?? null,
               mrp: mrp ?? undefined,
             },
           });
+          // the new cost may leave the price under the minimum profit: raise it automatically
+          await protectPrice(tx, productId);
         }
       }
       const supplierName = (await tx.vendor.findUnique({ where: { id: updatedPurchase.supplierId }, select: { name: true } }))?.name ?? null;

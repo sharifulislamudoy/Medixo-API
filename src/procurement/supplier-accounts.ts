@@ -14,6 +14,7 @@ import { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
 import { moveStock } from "../lib/stock";
+import { updateReferenceCost } from "../lib/pricing";
 import { authenticate } from "../transport";
 import { vendorSession } from "./vendor-auth";
 
@@ -51,10 +52,12 @@ async function balances(tx: Tx, id: string) {
   >`
     SELECT coalesce(sum(amount) FILTER (WHERE "offerId" IS NOT NULL),0) AS supply,
            coalesce(sum(amount) FILTER (WHERE "offerId" IS NULL),0) AS paid,
-           coalesce(sum(amount) FILTER (WHERE "offerId" IS NOT NULL AND "createdAt">=${today}),0) AS "todaySupply",
+           coalesce(sum(amount) FILTER (WHERE "offerId" IS NOT NULL AND amount > 0 AND "createdAt">=${today}),0) AS "todaySupply",
            coalesce(sum(amount) FILTER (WHERE "offerId" IS NULL AND "createdAt">=${today}),0) AS "todayPaid"
     FROM "SupplierEntry" WHERE "vendorId"=${id}`;
   const { supply, paid, todaySupply, todayPaid } = rows[0];
+  // supply already includes exchange credits (negative) and replacements, so due is exact.
+  // Today's supply counts only goods received today: a credit for sending boxes back lowers what is payable now.
   const due = supply.minus(paid);
   const payableNow = Prisma.Decimal.max(zero, due.minus(todaySupply));
   return {
@@ -178,7 +181,7 @@ export class SupplierAccounts {
         return { id: existing.id };
       }
       const received = await tx.supplierEntry.aggregate({
-        where: { offerId: id },
+        where: { offerId: id, exchangeId: null },
         _sum: { quantity: true },
       });
       if ((received._sum.quantity ?? 0) + b.quantity > offer.quantity)
@@ -203,8 +206,149 @@ export class SupplierAccounts {
         reference: offer.item.procurement.prNumber,
         party: offer.vendorName,
       });
+      // The product's reference cost moves 30% towards this buying rate (used for price alerts only)
+      await updateReferenceCost(tx, offer.item.productId, offer.rate.toNumber());
       return { ...entry, stock };
     });
+  }
+
+  /**
+   * Bad / wrong boxes go back to the supplier for exchange.
+   * Stock goes down now, and the supplier's bill goes down by the same boxes x the offer rate.
+   * body: { quantity, requestId, note? }
+   */
+  @Post("admin/supplier-offers/:id/exchange")
+  async sendBack(
+    @Req() req: Request,
+    @Param("id") id: string,
+    @Body() b: { quantity: number; requestId: string; note?: string },
+  ) {
+    const actorId = await admin(req);
+    const requestId = key(b.requestId);
+    if (!Number.isSafeInteger(b.quantity) || b.quantity < 1)
+      throw new BadRequestException("Enter a positive whole quantity.");
+    const note = b.note === undefined ? null : textValue(b.note, 300);
+    return prisma.$transaction(async (tx) => {
+      const offer = await tx.supplierOffer.findUnique({
+        where: { id },
+        include: { item: { select: { productId: true, procurement: { select: { prNumber: true } } } } },
+      });
+      if (!offer) throw new NotFoundException();
+      await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${offer.vendorId} FOR UPDATE`;
+      const existing = await tx.supplierExchange.findUnique({ where: { id: requestId } });
+      if (existing) {
+        if (existing.offerId !== id || existing.quantity !== b.quantity)
+          throw new ConflictException("Reference already used.");
+        return { id: existing.id };
+      }
+      // Boxes from this supplier that we still hold: received + replacements - already sent back
+      const net = await tx.supplierEntry.aggregate({ where: { offerId: id }, _sum: { quantity: true } });
+      if (b.quantity > (net._sum.quantity ?? 0))
+        throw new ConflictException(`Only ${net._sum.quantity ?? 0} received boxes from this supplier can be sent back.`);
+      await tx.supplierExchange.create({
+        data: {
+          id: requestId,
+          offerId: id,
+          vendorId: offer.vendorId,
+          productId: offer.item.productId,
+          quantity: b.quantity,
+          rate: offer.rate,
+          note,
+          actorId,
+        },
+      });
+      await tx.supplierEntry.create({
+        data: {
+          id: `${requestId}:out`,
+          actorId,
+          vendorId: offer.vendorId,
+          offerId: id,
+          exchangeId: requestId,
+          quantity: -b.quantity,
+          amount: offer.rate.times(b.quantity).negated(),
+          note: note ? `Sent back for exchange: ${note}` : "Sent back for exchange",
+        },
+      });
+      const stock = await moveStock(tx, {
+        productId: offer.item.productId,
+        change: -b.quantity,
+        type: "SUPPLIER_EXCHANGE_OUT",
+        reference: offer.item.procurement.prNumber,
+        party: offer.vendorName,
+        note: note ?? "Sent back to supplier for exchange",
+      });
+      return { id: requestId, stock };
+    });
+  }
+
+  /** Replacement boxes arrived: stock up, supplier bill up by the same rate. body: { quantity, requestId } */
+  @Post("admin/supplier-exchanges/:id/replace")
+  async replaced(
+    @Req() req: Request,
+    @Param("id") id: string,
+    @Body() b: { quantity: number; requestId: string },
+  ) {
+    const actorId = await admin(req);
+    const requestId = key(b.requestId);
+    if (!Number.isSafeInteger(b.quantity) || b.quantity < 1)
+      throw new BadRequestException("Enter a positive whole quantity.");
+    return prisma.$transaction(async (tx) => {
+      const ex = await tx.supplierExchange.findUnique({
+        where: { id },
+        include: { offer: { select: { vendorName: true, item: { select: { procurement: { select: { prNumber: true } } } } } } },
+      });
+      if (!ex) throw new NotFoundException();
+      await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${ex.vendorId} FOR UPDATE`;
+      const done = await tx.supplierEntry.findUnique({ where: { id: requestId } });
+      if (done) {
+        if (done.exchangeId !== id || done.quantity !== b.quantity) throw new ConflictException("Reference already used.");
+        return { id: done.id };
+      }
+      if (ex.status !== "OPEN") throw new ConflictException("This exchange is already closed.");
+      if (ex.replacedQuantity + b.quantity > ex.quantity)
+        throw new ConflictException(`Only ${ex.quantity - ex.replacedQuantity} boxes are still waiting for replacement.`);
+      const replacedQuantity = ex.replacedQuantity + b.quantity;
+      // Claim: a parallel save of the same exchange fails here instead of counting twice
+      await tx.supplierExchange.update({
+        where: { id, replacedQuantity: ex.replacedQuantity, status: "OPEN" },
+        data: {
+          replacedQuantity,
+          ...(replacedQuantity === ex.quantity ? { status: "DONE", closedAt: new Date() } : {}),
+        },
+      });
+      await tx.supplierEntry.create({
+        data: {
+          id: requestId,
+          actorId,
+          vendorId: ex.vendorId,
+          offerId: ex.offerId,
+          exchangeId: id,
+          quantity: b.quantity,
+          amount: ex.rate.times(b.quantity),
+          note: "Replacement received",
+        },
+      });
+      const stock = await moveStock(tx, {
+        productId: ex.productId,
+        change: b.quantity,
+        type: "SUPPLIER_EXCHANGE_IN",
+        reference: ex.offer.item.procurement.prNumber,
+        party: ex.offer.vendorName,
+        note: "Replacement from supplier",
+      });
+      return { id: requestId, stock };
+    });
+  }
+
+  /** No (more) replacement coming: the boxes not replaced stay as a credit on the supplier's bill. */
+  @Post("admin/supplier-exchanges/:id/close")
+  async closeExchange(@Req() req: Request, @Param("id") id: string) {
+    await admin(req);
+    const ex = await prisma.supplierExchange.findUnique({ where: { id } });
+    if (!ex) throw new NotFoundException();
+    if (ex.status !== "OPEN") return { id, status: ex.status };
+    await prisma.supplierExchange.update({ where: { id, status: "OPEN" }, data: { status: "CREDITED", closedAt: new Date() } });
+    return { id, status: "CREDITED" };
   }
 
   @Post("admin/vendors/:id/payments")

@@ -67,7 +67,7 @@ export async function GET() {
     for (const order of orders) {
       // Compute returned value for this order
       const orderReturnedValue = order.items.reduce(
-        (sum, item) => sum + item.returnedQuantity * item.price,
+        (sum, item) => sum + (item.returnedQuantity + item.faultReturnQuantity) * item.price,
         0
       );
 
@@ -77,18 +77,19 @@ export async function GET() {
 
         // Aggregate per product for the summary
         for (const item of order.items) {
-          if (item.returnedQuantity > 0) {
+          const back = item.returnedQuantity + item.faultReturnQuantity;
+          if (back > 0) {
             const key = item.productId;
             const existing = returnedItemsMap.get(key);
-            const value = item.returnedQuantity * item.price;
+            const value = back * item.price;
             if (existing) {
-              existing.totalReturned += item.returnedQuantity;
+              existing.totalReturned += back;
               existing.totalValue += value;
             } else {
               returnedItemsMap.set(key, {
                 productName: item.product.name,
                 productImage: item.product.image,
-                totalReturned: item.returnedQuantity,
+                totalReturned: back,
                 totalValue: value,
               });
             }
@@ -101,9 +102,10 @@ export async function GET() {
         assignedTotal += order.totalAmount;
       }
 
-      // Collected total: DELIVERED with PAID payment, net of returns
+      // Collected total: DELIVERED with PAID payment.
+      // totalAmount is already the amount to collect (returns, missing and offer taken out).
       if (order.status === "DELIVERED" && order.paymentStatus === "PAID") {
-        collectedTotal += order.totalAmount - orderReturnedValue;
+        collectedTotal += order.totalAmount;
       }
 
       // Note: DELIVERED with DUE payment do not add to collected,

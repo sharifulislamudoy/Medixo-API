@@ -141,6 +141,7 @@ model Brand {
   id        String    @id @default(cuid())
   name      String    @unique
   products  Product[]
+  pricingRule PricingRule?
   createdAt DateTime  @default(now())
 }
 
@@ -174,6 +175,17 @@ model Product {
   purchaseItems     PurchaseItem[]
   procurementItems  ProcurementItem[]
   homeSectionProducts HomeSectionProduct[]
+  /// Admin chose "keep price" while the cost was this value: the alert comes back only when the cost changes
+  priceKeptAtCost   Float?
+  /// Is the product photo real and loading? Checked automatically (see src/lib/image-health.ts)
+  imageStatus       ImageStatus       @default(UNCHECKED)
+  imageCheckedAt    DateTime?
+  imageError        String?
+  pricingRule       PricingRule?
+  priceChanges      PriceChange[]
+  marketPrices      MarketPrice[]
+
+  @@index([imageStatus])
 }
 
 enum StockMovementType {
@@ -183,10 +195,13 @@ enum StockMovementType {
   SELL_CANCEL
   SELL_RETURN
   MISSING
+  SHORT
   PURCHASE
   PURCHASE_EDIT
   PURCHASE_DELETE
   SUPPLIER_RECEIVE
+  SUPPLIER_EXCHANGE_OUT
+  SUPPLIER_EXCHANGE_IN
   ADJUSTMENT
 }
 
@@ -230,6 +245,9 @@ model Order {
   totalAmount      Float
   originalTotal    Float?
   discountAmount   Float         @default(0)
+  /// Order offer in % (1 = the 1% offer). Set when the order is processed; the amount is
+  /// recalculated from the lines every time something changes (see src/lib/invoice.ts).
+  offerPercent     Float         @default(0)
   userId           String
   user             User          @relation(fields: [userId], references: [id])
   items            OrderItem[]
@@ -249,9 +267,18 @@ model OrderItem {
   productId        String
   product          Product  @relation(fields: [productId], references: [id])
   quantity         Int
+  /// Price the customer saw when ordering. Never changes after the order is placed.
   price            Float
+  /// Expected cost when the order was placed (product cost at that moment)
+  costPrice        Float?
+  /// Customer returned it (customer's choice: no offer on it)
   returnedQuantity Int      @default(0)
+  /// Bought but left out while packing (our mistake)
   missingQuantity  Int      @default(0)
+  /// Could not be bought, removed from the invoice (our side)
+  shortQuantity    Int      @default(0)
+  /// Returned because of our mistake: wrong item, damaged, near expiry
+  faultReturnQuantity Int   @default(0)
   createdAt        DateTime @default(now())
 }
 
@@ -366,6 +393,11 @@ model ProcurementItem {
   sellPrice        Float?
   requiredQuantity Int
   bidding          Boolean     @default(false)
+  /// Average price customers pay for this product in the selected orders, after the offer.
+  /// Buying above this loses money.
+  breakEvenPrice   Float?
+  /// Average expected cost saved on the order lines
+  expectedCost     Float?
 
   createdAt   DateTime                @default(now())
   updatedAt   DateTime                @updatedAt
@@ -463,6 +495,7 @@ model SupplierOffer {
   vendor Vendor @relation(fields:[vendorId],references:[id],onDelete:Restrict)
   vendorName String
   entries SupplierEntry[]
+  exchanges SupplierExchange[]
   requestId String
   quantity Int
   rate Decimal @db.Decimal(12,2)
@@ -473,6 +506,9 @@ model SupplierOffer {
 
 model SupplierEntry {
   id String @id
+  /// Set when this entry is part of an exchange (boxes sent back, or the replacement)
+  exchangeId String?
+  exchange SupplierExchange? @relation(fields:[exchangeId], references:[id], onDelete:Restrict)
   vendorId String
   vendor Vendor @relation(fields:[vendorId], references:[id], onDelete:Restrict)
   offerId String?
@@ -513,4 +549,127 @@ model Media {
 
   @@index([folderId, createdAt])
   @@index([fileName])
+}
+
+/// Margin range on COST for a company (brandId), one product (productId), or the default (both empty, id "default").
+/// Product rule wins over company rule, company rule wins over the default.
+model PricingRule {
+  id             String   @id @default(cuid())
+  brandId        String?  @unique
+  brand          Brand?   @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  productId      String?  @unique
+  product        Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  /// % on cost, e.g. 1.5 means cost x 1.015
+  minMargin      Float
+  maxMargin      Float
+  /// Price must stay at least this % below MRP (market). Empty = only MRP is the limit.
+  /// (No longer used: pricing now has one setting, the "default" row's minMargin.)
+  marketDiscount Float?
+  /// "default" row only: new products are priced at MRP minus this %. Empty = set by hand.
+  newProductDiscount Float?
+  updatedAt      DateTime @updatedAt
+}
+
+enum PriceChangeReason {
+  LOW_MARGIN
+  HIGH_MARGIN
+  ABOVE_MARKET
+  LOSS
+  MANUAL
+  /// one change from a bulk rule (see PriceBatch)
+  BULK
+  /// a bulk change taken back
+  UNDO
+  /// set by the system: cost went up (price raised to the minimum profit) or a new product priced from MRP
+  AUTO
+}
+
+/// Every sell price change, with the cost at that moment (also used to spot orders dropping after a change)
+model PriceChange {
+  id        String            @id @default(cuid())
+  productId String
+  product   Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  oldPrice  Float
+  newPrice  Float
+  cost      Float
+  reason    PriceChangeReason
+  actorId   String?
+  createdAt DateTime          @default(now())
+  /// set when the change came from a bulk rule; used to undo the whole batch
+  batchId   String?
+  batch     PriceBatch?       @relation(fields: [batchId], references: [id])
+
+  @@index([productId, createdAt])
+  @@index([batchId])
+}
+
+/// One bulk price change ("all MEDICINE at 18% off MRP", "selected +1%"). Can be undone.
+model PriceBatch {
+  id          String        @id @default(cuid())
+  /// readable summary, e.g. "Discount from MRP set to 18% · Category: MEDICINE"
+  description String
+  /// the rule and target as sent, kept for the record
+  spec        Json
+  count       Int
+  actorId     String?
+  createdAt   DateTime      @default(now())
+  undoneAt    DateTime?
+  changes     PriceChange[]
+}
+
+enum MarketPriceSource {
+  ADMIN
+  CUSTOMER
+}
+
+/// A price seen in the market: entered by admin, or reported by a customer ("cheaper elsewhere")
+model MarketPrice {
+  id        String            @id @default(cuid())
+  productId String
+  product   Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  price     Float
+  source    MarketPriceSource
+  seller    String?
+  note      String?
+  userId    String?
+  createdAt DateTime          @default(now())
+
+  @@index([productId, createdAt])
+}
+
+enum SupplierExchangeStatus {
+  OPEN
+  DONE
+  CREDITED
+}
+
+/// Bad / wrong boxes sent back to the supplier. Replacement boxes come back in; whatever is not replaced stays credited.
+model SupplierExchange {
+  id               String                 @id
+  offerId          String
+  offer            SupplierOffer          @relation(fields: [offerId], references: [id], onDelete: Restrict)
+  vendorId         String
+  productId        String
+  quantity         Int
+  replacedQuantity Int                    @default(0)
+  rate             Decimal                @db.Decimal(12, 2)
+  status           SupplierExchangeStatus @default(OPEN)
+  note             String?
+  actorId          String
+  createdAt        DateTime               @default(now())
+  closedAt         DateTime?
+  entries          SupplierEntry[]
+
+  @@index([offerId])
+}
+
+enum ImageStatus {
+  UNCHECKED
+  OK
+  /// no image at all
+  MISSING
+  /// a stand-in image (e.g. the Medixo logo), not a real product photo
+  PLACEHOLDER
+  /// the link does not load (host down, file deleted, not an image)
+  BROKEN
 }

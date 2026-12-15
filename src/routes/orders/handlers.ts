@@ -3,6 +3,7 @@
 import { getServerSession } from '../../lib/context';
 import { prisma } from '../../lib/prisma';
 import { moveStock, customerLabel } from "../../lib/stock";
+import { calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
   try {
@@ -97,23 +98,30 @@ export async function POST(req: Request) {
     });
     const productMap = new Map(products.map(p => [p.id, p]));
 
-    let calculatedTotal = 0;
     const orderItemsData = items.map((item: any) => {
       const product = productMap.get(item.id);
       if (!product) throw new Error(`Product ${item.id} not found`);
-      if (!product.status) {
+      if (!product.status || !(product.sellPrice > 0)) {
         throw new Error(`Product ${product.name} is not available`);
       }
-      const price = product.sellPrice;
-      calculatedTotal += price * item.quantity;
       return {
         productId: item.id,
         quantity: item.quantity,
-        price,
+        // Locked for this order: the customer pays this price whatever happens to cost later
+        price: cleanMoney(product.sellPrice),
+        // Expected cost at the time of the order (used to see real profit after buying)
+        costPrice: cleanMoney(product.costPrice),
       };
     });
+    // New orders have no offer yet (it is decided when the order is processed)
+    const calculatedTotal = toTaka(
+      calcInvoicePaisa(
+        orderItemsData.map((l: { quantity: number; price: number }) => ({ ...l, shortQuantity: 0, missingQuantity: 0, returnedQuantity: 0, faultReturnQuantity: 0 })),
+        0,
+      ).total,
+    );
 
-    if (Math.abs(calculatedTotal - totalPrice) > 0.01) {
+    if (Math.abs(toPaisa(calculatedTotal) - toPaisa(totalPrice)) > 1) {
       return Response.json({ error: 'Total price mismatch' }, { status: 400 });
     }
 
@@ -155,6 +163,7 @@ export async function POST(req: Request) {
           customerPhone: user.phone,
           deliveryDate,
           totalAmount: calculatedTotal,
+          originalTotal: calculatedTotal,
           userId: session.user.id,
           deliveryCodeId,
           items: {

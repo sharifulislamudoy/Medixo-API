@@ -4,7 +4,7 @@ import { startOfToday, endOfToday } from "date-fns";
 
 export async function readNewarrivalsProductFindmany() {
   return prisma.product.findMany({
-    where: { status: true },
+    where: { status: true, sellPrice: { gt: 0 } },
     orderBy: { createdAt: "desc" },
     take: 10,
     select: {
@@ -22,7 +22,7 @@ export async function readNewarrivalsProductFindmany() {
 
 export async function readPublicProductsSlugProductFindunique(slug: string) {
   return prisma.product.findUnique({
-    where: { slug, status:true },
+    where: { slug, status:true, sellPrice: { gt: 0 } },
     select: {
       name: true,
       image: true,
@@ -44,7 +44,7 @@ export async function readPublicProductsSlugProductFindmany(genericId: string, c
     where: {
       genericId,
       slug: { not: currentSlug },
-      status: true,
+      status: true, sellPrice: { gt: 0 },
     },
     select: { id:true, name:true, slug:true, category:true, image:true, mrp:true, sellPrice:true,
       availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
@@ -58,7 +58,7 @@ export async function readPublicProductsSlugProductFindmany2(genericId: string, 
     where: {
       brandId,
       slug: { not: currentSlug },
-      status: true,
+      status: true, sellPrice: { gt: 0 },
       genericId: { not: genericId },
     },
     select: { id:true, name:true, slug:true, category:true, image:true, mrp:true, sellPrice:true,
@@ -70,7 +70,7 @@ export async function readPublicProductsSlugProductFindmany2(genericId: string, 
 
 export async function readPublicProductsSlugProductFindunique3(slug: string) {
   return prisma.product.findUnique({
-    where: { slug, status:true },
+    where: { slug, status:true, sellPrice: { gt: 0 } },
     select: { id:true, name:true, slug:true, category:true, image:true, mrp:true, sellPrice:true,
       availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
       generic:{select:{name:true}}, stock:{select:{quantity:true}} },

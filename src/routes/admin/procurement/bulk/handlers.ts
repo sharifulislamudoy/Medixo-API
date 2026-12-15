@@ -1,6 +1,8 @@
 // app/api/admin/procurement/bulk/route.ts
+// Builds the procurement list for the selected orders (one session).
 
 import { prisma } from '../../../../lib/prisma';
+import { defaultRequired, needsByProduct } from '../../../../lib/procurement-math';
 
 export async function POST(request: Request) {
   try {
@@ -9,68 +11,43 @@ export async function POST(request: Request) {
       return Response.json({ error: 'No order IDs provided' }, { status: 400 });
     }
 
-    // Fetch orders with items
     const orders = await prisma.order.findMany({
       where: { id: { in: orderIds } },
       include: {
         items: {
           include: {
-            product: {
-              include: {
-                stock: true,
-                brand: true,
-              },
-            },
+            product: { include: { stock: true, brand: true } },
           },
         },
       },
     });
 
-    // Aggregate items by productId
-    const productMap = new Map<string, {
-      productId: string;
-      productName: string;
-      productImage: string;
-      sku: string;
-      brandName: string | null;
-      mrp: number;
-      costPrice: number;
-      sellPrice: number;
-      currentStock: number;
-      orderQuantity: number;
-    }>();
+    const productInfo = new Map(orders.flatMap((o) => o.items.map((i) => [i.productId, i.product] as const)));
+    const needs = needsByProduct(orders, (pid) => productInfo.get(pid)?.costPrice ?? null);
 
-    for (const order of orders) {
-      for (const item of order.items) {
-        const prod = item.product;
-        const existing = productMap.get(prod.id);
-        const orderQty = item.quantity - (item.returnedQuantity || 0); // only non-returned quantity
-
-        if (existing) {
-          existing.orderQuantity += orderQty;
-        } else {
-          productMap.set(prod.id, {
-            productId: prod.id,
-            productName: prod.name,
-            productImage: prod.image,
-            sku: prod.sku,
-            brandName: prod.brand?.name || null,
-            mrp: prod.mrp,
-            costPrice: prod.costPrice,
-            sellPrice: prod.sellPrice,
-            currentStock: prod.stock?.quantity ?? 0,
-            orderQuantity: orderQty,
-          });
-        }
-      }
-    }
-
-    const products = Array.from(productMap.values()).map(p => ({
-      ...p,
-      // default required quantity: order quantity + current stock (if stock positive)
-      requiredQuantity: p.orderQuantity,
-      bidding: false,
-    }));
+    const products = [...needs.entries()].map(([productId, need]) => {
+      const prod = productInfo.get(productId)!;
+      const currentStock = prod.stock?.quantity ?? 0;
+      return {
+        productId,
+        productName: prod.name,
+        productImage: prod.image,
+        sku: prod.sku,
+        brandName: prod.brand?.name || null,
+        mrp: prod.mrp,
+        // Opening (ceiling) rate for suppliers: today's cost, never above what customers pay
+        costPrice:
+          need.breakEvenPrice != null ? Math.min(prod.costPrice, need.breakEvenPrice) : prod.costPrice,
+        sellPrice: prod.sellPrice,
+        currentStock,
+        orderQuantity: need.orderQuantity,
+        breakEvenPrice: need.breakEvenPrice,
+        expectedCost: need.expectedCost,
+        // Default: what the orders need minus boxes already in stock (editable)
+        requiredQuantity: defaultRequired(need.orderQuantity, currentStock),
+        bidding: false,
+      };
+    });
 
     return Response.json({ products });
   } catch (error) {

@@ -112,7 +112,7 @@ export async function GET(req: Request) {
       }
 
       const orderReturned = order.items.reduce(
-        (sum, item) => sum + item.returnedQuantity * item.price,
+        (sum, item) => sum + (item.returnedQuantity + item.faultReturnQuantity) * item.price,
         0
       );
       entry.returnedAmount += orderReturned;

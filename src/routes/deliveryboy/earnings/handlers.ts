@@ -47,23 +47,14 @@ export async function GET(req: Request) {
         lte: endDate,
       },
     },
-    include: {
-      items: {
-        where: { returnedQuantity: { gt: 0 } },
-        select: { returnedQuantity: true, price: true },
-      },
-    },
   });
 
   let totalDeliveredValue = 0;
   const deliveryCount = orders.length;
 
   for (const order of orders) {
-    const returnedValue = order.items.reduce(
-      (sum, item) => sum + item.returnedQuantity * item.price,
-      0
-    );
-    totalDeliveredValue += order.totalAmount - returnedValue;
+    // totalAmount is already what the customer pays (returns, missing and offer taken out)
+    totalDeliveredValue += order.totalAmount;
   }
 
   // 🔁 Fixed: case‑insensitive vehicle check

@@ -1,0 +1,140 @@
+// src/lib/delivery-order.ts
+// Shared by the delivery man's missing / return / full-return / deliver actions.
+// Every action: check the order is his and SHIPPED, apply the line changes, move stock, recalculate.
+import type { OrderStatus } from "@prisma/client";
+import { getServerSession } from "./context";
+import { prisma } from "./prisma";
+import { InvoiceError, assertLine, calcInvoice, recalcOrder, syncOrderStock } from "./invoice";
+
+export type LineChange = {
+  productId: string;
+  missingQuantity?: number; // left out in packing (our mistake)
+  returnedQuantity?: number; // customer returned by choice
+  faultReturnQuantity?: number; // returned because of our mistake
+};
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export function respond(error: unknown, fallback: string) {
+  if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status });
+  if (error instanceof InvoiceError) return Response.json({ error: error.message }, { status: 400 });
+  if ((error as { code?: string }).code === "P2025")
+    return Response.json({ error: "Order changed. Refresh to continue." }, { status: 409 });
+  console.error(fallback, error);
+  return Response.json({ error: fallback }, { status: 500 });
+}
+
+/** Loads a SHIPPED order that belongs to the signed-in delivery man. */
+export async function loadDeliveryOrder(id: string) {
+  const session = await getServerSession();
+  if (!session?.user || session.user.role !== "DELIVERY_BOY") throw new HttpError(401, "Unauthorized");
+  const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { deliveryCodeId: true } });
+  if (!me?.deliveryCodeId) throw new HttpError(403, "You are not assigned to any delivery code");
+  const order = await prisma.order.findUnique({
+    where: { id },
+    include: { items: { include: { product: { select: { name: true } } } } },
+  });
+  if (!order) throw new HttpError(404, "Order not found");
+  if (order.deliveryCodeId !== me.deliveryCodeId) throw new HttpError(403, "This order is not assigned to you");
+  if (order.status !== "SHIPPED") throw new HttpError(400, "Only SHIPPED orders can be changed");
+  return { order, deliveryCodeId: me.deliveryCodeId };
+}
+
+type Loaded = Awaited<ReturnType<typeof loadDeliveryOrder>>;
+
+/** Adds the requested counts to the lines (they are added to what is already recorded). */
+export function applyChanges(order: Loaded["order"], changes: LineChange[]) {
+  if (!Array.isArray(changes) || changes.some((c) => !c || typeof c.productId !== "string"))
+    throw new HttpError(400, "Invalid items data");
+  if (new Set(changes.map((c) => c.productId)).size !== changes.length)
+    throw new HttpError(400, "Each product must appear once");
+  const byProduct = new Map(changes.map((c) => [c.productId, c]));
+  for (const c of changes)
+    if (!order.items.some((l) => l.productId === c.productId))
+      throw new HttpError(400, `Product ${c.productId} is not part of this order`);
+  return order.items.map((l) => {
+    const c = byProduct.get(l.productId);
+    if (!c) return l;
+    const add = (n: unknown) => {
+      const v = n === undefined ? 0 : Number(n);
+      if (!Number.isSafeInteger(v) || v < 0) throw new HttpError(400, `Invalid quantity for ${l.product.name}`);
+      return v;
+    };
+    const next = {
+      ...l,
+      missingQuantity: l.missingQuantity + add(c.missingQuantity),
+      returnedQuantity: l.returnedQuantity + add(c.returnedQuantity),
+      faultReturnQuantity: l.faultReturnQuantity + add(c.faultReturnQuantity),
+    };
+    assertLine(next, l.product.name);
+    return next;
+  });
+}
+
+/** Saves the new lines (+ status / payment), moves stock for the difference and recalculates the invoice. */
+export async function saveDeliveryChange(
+  loaded: Loaded,
+  afterLines: Loaded["order"]["items"],
+  next: { status?: OrderStatus; paymentStatus?: "DUE" | "PAID" },
+  note: string,
+) {
+  const { order, deliveryCodeId } = loaded;
+  return prisma.$transaction(async (tx) => {
+    // Claim this version: a double tap or a parallel admin edit gets 409 instead of counting twice
+    await tx.order.update({
+      where: { id: order.id, status: "SHIPPED", deliveryCodeId, updatedAt: order.updatedAt },
+      data: {
+        status: next.status,
+        paymentStatus: next.paymentStatus,
+        updatedAt: new Date(Math.max(Date.now(), order.updatedAt.getTime() + 1)),
+      },
+    });
+    for (const l of afterLines) {
+      const old = order.items.find((o) => o.id === l.id)!;
+      if (
+        old.missingQuantity !== l.missingQuantity ||
+        old.returnedQuantity !== l.returnedQuantity ||
+        old.faultReturnQuantity !== l.faultReturnQuantity
+      )
+        await tx.orderItem.update({
+          where: { id: l.id },
+          data: {
+            missingQuantity: l.missingQuantity,
+            returnedQuantity: l.returnedQuantity,
+            faultReturnQuantity: l.faultReturnQuantity,
+          },
+        });
+    }
+    await syncOrderStock(
+      tx,
+      order,
+      { status: order.status, lines: order.items },
+      { status: next.status ?? order.status, lines: afterLines },
+      note,
+    );
+    return recalcOrder(tx, order.id);
+  });
+}
+
+export const preview = (order: Loaded["order"], afterLines: Loaded["order"]["items"]) =>
+  Response.json({
+    before: calcInvoice(order.items, order.offerPercent),
+    invoice: calcInvoice(afterLines, order.offerPercent),
+  });
+
+/** Turns the delivery app's { productId, returnedQuantity, reason } into the two return counters. */
+export function returnChanges(items: unknown): LineChange[] {
+  if (!Array.isArray(items)) throw new HttpError(400, "Invalid items data");
+  return items.map((i: any) => {
+    if (!i || typeof i.productId !== "string") throw new HttpError(400, "Invalid items data");
+    const reason = i.reason ?? "CUSTOMER";
+    if (reason !== "CUSTOMER" && reason !== "OUR_FAULT") throw new HttpError(400, "Invalid return reason");
+    return reason === "OUR_FAULT"
+      ? { productId: i.productId, faultReturnQuantity: i.returnedQuantity }
+      : { productId: i.productId, returnedQuantity: i.returnedQuantity };
+  });
+}

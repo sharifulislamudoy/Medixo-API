@@ -1,5 +1,7 @@
 import { prisma } from "../../../../lib/prisma";
 import { setStock } from "../../../../lib/stock";
+import { imageFieldsFor } from "../../../../lib/image-health";
+import { hasPriceInput, PriceInputError, readPriceInput, setProductPrices } from "../../../../lib/price-set";
 
 import { getServerSession } from '../../../../lib/context';
 import { slugify, generateUniqueSlug } from "../../../../lib/slugify";
@@ -18,17 +20,22 @@ export async function PUT(
   const {
     name,
     category,
-    mrp,
     genericName,
     brandName,
     image,
-    costPrice,
-    profitMargin,
-    costMargin,         // shown as "Purchase Discount (%)" in the admin panel
     status,
     availability,
     stock,
   } = body;
+
+  // MRP / cost / sell price: optional, saved with the same checks as Pricing (sell price never above MRP)
+  let prices: ReturnType<typeof readPriceInput>;
+  try {
+    prices = readPriceInput(body);
+  } catch (e) {
+    if (e instanceof PriceInputError) return Response.json({ error: e.message }, { status: 400 });
+    throw e;
+  }
 
   let genericId = undefined;
   if (genericName !== undefined) {
@@ -58,9 +65,11 @@ export async function PUT(
     }
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
+  let updated;
+  try {
+  updated = await prisma.$transaction(async (tx) => {
     const currentProduct = await tx.product.findUnique({ where: { id } });
-    if (!currentProduct) throw new Error("Product not found");
+    if (!currentProduct) throw new PriceInputError("Product not found.");
 
     let slug = currentProduct.slug;
     if (name && name !== currentProduct.name) {
@@ -68,25 +77,17 @@ export async function PUT(
       slug = await generateUniqueSlug(baseSlug, tx, id);
     }
 
-    const finalCost = costPrice !== undefined ? parseFloat(costPrice) : currentProduct.costPrice;
-    const finalMargin = profitMargin !== undefined ? parseFloat(profitMargin) : currentProduct.profitMargin;
-    // Cost 0 means "cost not known yet" (e.g. imported from Excel) -> keep the current sell price instead of making it 0.
-    const computedSellPrice = finalCost > 0 ? finalCost * (1 + finalMargin / 100) : currentProduct.sellPrice;
-
     const product = await tx.product.update({
       where: { id },
       data: {
         name,
         slug,
         category,
-        mrp: mrp ? parseFloat(mrp) : undefined,
         genericId,
         brandId,
         image,
-        costPrice: costPrice !== undefined ? parseFloat(costPrice) : undefined,
-        profitMargin: profitMargin !== undefined ? parseFloat(profitMargin) : undefined,
-        costMargin: costMargin !== undefined ? parseFloat(costMargin) : undefined,  // 👈 update
-        sellPrice: computedSellPrice,
+        // a new / changed photo is checked again
+        ...(image !== undefined && image !== currentProduct.image ? imageFieldsFor(image) : {}),
         status: status !== undefined ? status : undefined,
         availability: availability !== undefined ? availability : undefined,
       },
@@ -98,8 +99,14 @@ export async function PUT(
       await setStock(tx, id, parseInt(stock, 10), "Edited in product form");
     }
 
+    if (hasPriceInput(prices)) await setProductPrices(tx, id, prices, session.user.id);
+
     return product;
   });
+  } catch (e) {
+    if (e instanceof PriceInputError) return Response.json({ error: e.message }, { status: 400 });
+    throw e;
+  }
 
   const stockRecord = await prisma.stock.findUnique({ where: { productId: id } });
   return Response.json({ ...updated, stock: stockRecord?.quantity ?? 0 });

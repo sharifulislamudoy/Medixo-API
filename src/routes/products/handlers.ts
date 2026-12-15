@@ -3,7 +3,8 @@ import { prisma } from "../../lib/prisma";
 export async function GET() {
   try {
     const products = await prisma.product.findMany({
-      where: { status: true },
+      // only products that have a price (prices are set in Admin > Pricing)
+      where: { status: true, sellPrice: { gt: 0 } },
       select: {
         id: true,
         name: true,

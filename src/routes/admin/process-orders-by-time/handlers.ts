@@ -1,6 +1,15 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from '../../../lib/prisma';
 import { Prisma } from '@prisma/client';
+import {
+  MIN_ORDER_AMOUNT,
+  OFFER_MIN_AMOUNT,
+  OFFER_PERCENT,
+  calcInvoicePaisa,
+  recalcOrder,
+  syncOrderStock,
+  toPaisa,
+} from '../../../lib/invoice';
 
 // Define return type for the transaction
 interface ProcessResult {
@@ -73,47 +82,26 @@ export async function POST(req: Request) {
         });
 
         for (const order of ordersToProcess) {
-          // Calculate total from items (should match order.totalAmount, but recalc to be safe)
-          const itemsTotal = order.items.reduce(
-            (sum, item) => sum + item.price * item.quantity,
-            0
-          );
-
-          // Only apply rules if discount hasn't been applied yet (discountAmount === 0)
-          // This prevents re‑applying on subsequent runs
-          if (order.discountAmount === 0) {
-            if (itemsTotal <= 500) {
-              // Cancel order
-              await tx.order.update({
-                where: { id: order.id },
-                data: {
-                  status: 'CANCELLED',
-                  originalTotal: itemsTotal,
-                  discountAmount: 0,
-                },
-              });
-            } else if (itemsTotal > 4000) {
-              // Apply 1% discount
-              const discount = itemsTotal * 0.01;
-              const finalTotal = itemsTotal - discount;
-              await tx.order.update({
-                where: { id: order.id },
-                data: {
-                  originalTotal: itemsTotal,
-                  discountAmount: discount,
-                  totalAmount: finalTotal,
-                },
-              });
-            } else {
-              // No discount, just store original total
-              await tx.order.update({
-                where: { id: order.id },
-                data: {
-                  originalTotal: itemsTotal,
-                },
-              });
-            }
+          // Ordered amount (all boxes x locked price), in paisa
+          const gross = calcInvoicePaisa(order.items, 0).gross;
+          if (gross <= toPaisa(MIN_ORDER_AMOUNT)) {
+            // Too small: cancel and give its boxes back to stock
+            await tx.order.update({ where: { id: order.id }, data: { status: 'CANCELLED' } });
+            await syncOrderStock(
+              tx,
+              order,
+              { status: order.status, lines: order.items },
+              { status: 'CANCELLED', lines: order.items },
+              `Cancelled: order of ৳${MIN_ORDER_AMOUNT} or less`,
+            );
+          } else {
+            // Offer decided here; the amount is always recalculated from the lines
+            await tx.order.update({
+              where: { id: order.id },
+              data: { offerPercent: gross > toPaisa(OFFER_MIN_AMOUNT) ? OFFER_PERCENT : 0 },
+            });
           }
+          await recalcOrder(tx, order.id);
         }
 
         return {
@@ -182,21 +170,35 @@ async function mergeProcessingOrders(
     }
 
     for (const source of sources) {
-      let totalAmountToAdd = 0;
 
       for (const sourceItem of source.items) {
         const key = `${sourceItem.productId}:${sourceItem.price}`;
         const existingItem = targetItemMap.get(key);
 
         if (existingItem) {
-          // Update existing item
-          const newQuantity = existingItem.quantity + sourceItem.quantity;
+          // Update existing item: every count moves over, so stock and the invoice stay exact
+          const merged = {
+            quantity: existingItem.quantity + sourceItem.quantity,
+            shortQuantity: existingItem.shortQuantity + sourceItem.shortQuantity,
+            missingQuantity: existingItem.missingQuantity + sourceItem.missingQuantity,
+            returnedQuantity: existingItem.returnedQuantity + sourceItem.returnedQuantity,
+            faultReturnQuantity: existingItem.faultReturnQuantity + sourceItem.faultReturnQuantity,
+            // Expected cost: weighted by quantity
+            costPrice:
+              existingItem.costPrice == null || sourceItem.costPrice == null
+                ? existingItem.costPrice ?? sourceItem.costPrice
+                : Math.round(
+                    (toPaisa(existingItem.costPrice) * existingItem.quantity +
+                      toPaisa(sourceItem.costPrice) * sourceItem.quantity) /
+                      (existingItem.quantity + sourceItem.quantity),
+                  ) / 100,
+          };
           await tx.orderItem.update({
             where: { id: existingItem.id },
-            data: { quantity: newQuantity },
+            data: merged,
           });
           // Update the map and in‑memory item for subsequent sources
-          existingItem.quantity = newQuantity;
+          Object.assign(existingItem, merged);
         } else {
           // Create new item in target order
           const newItem = await tx.orderItem.create({
@@ -205,33 +207,20 @@ async function mergeProcessingOrders(
               productId: sourceItem.productId,
               quantity: sourceItem.quantity,
               price: sourceItem.price,
+              costPrice: sourceItem.costPrice,
+              shortQuantity: sourceItem.shortQuantity,
+              missingQuantity: sourceItem.missingQuantity,
+              returnedQuantity: sourceItem.returnedQuantity,
+              faultReturnQuantity: sourceItem.faultReturnQuantity,
             },
           });
           // Add to map and to target.items array
-          target.items.push({
-            id: newItem.id,
-            productId: sourceItem.productId,
-            price: sourceItem.price,
-            quantity: sourceItem.quantity,
-          });
-          targetItemMap.set(key, {
-            id: newItem.id,
-            productId: sourceItem.productId,
-            price: sourceItem.price,
-            quantity: sourceItem.quantity,
-          });
+          target.items.push(newItem);
+          targetItemMap.set(key, newItem);
         }
 
-        totalAmountToAdd += sourceItem.price * sourceItem.quantity;
       }
-
-      // Update target order total amount once per source order
-      if (totalAmountToAdd > 0) {
-        await tx.order.update({
-          where: { id: target.id },
-          data: { totalAmount: { increment: totalAmountToAdd } },
-        });
-      }
+      // Totals are recalculated from the lines after merging (see the processing loop)
 
       // Mark source for deletion
       sourceIdsToDelete.push(source.id);

@@ -17,6 +17,7 @@ export async function GET(req: Request) {
         ],
         status: true,
         availability: true,
+        sellPrice: { gt: 0 },
       },
       take: 10,
       select: {
