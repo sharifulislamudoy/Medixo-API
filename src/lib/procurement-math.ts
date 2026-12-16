@@ -1,6 +1,6 @@
 // src/lib/procurement-math.ts
 // What the selected orders need from the market, and the most we can pay without losing money.
-import { calcInvoicePaisa, keptQty, toPaisa } from "./invoice";
+import { calcInvoicePaisa, keptQty, termsOf, toPaisa } from "./invoice";
 
 type Line = {
   productId: string;
@@ -12,7 +12,7 @@ type Line = {
   returnedQuantity: number;
   faultReturnQuantity: number;
 };
-type Order = { offerPercent: number; status: string; items: Line[] };
+type Order = { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number; status: string; items: Line[] };
 
 export type ProductNeed = {
   /** boxes the customers still need (ordered - not found - missing - returned) */
@@ -33,7 +33,7 @@ export function needsByProduct(orders: Order[], fallbackCost: (productId: string
   const acc = new Map<string, { qty: number; revenue: number; cost: number; costQty: number }>();
   for (const order of orders) {
     if (order.status === "CANCELLED") continue;
-    const inv = calcInvoicePaisa(order.items, order.offerPercent);
+    const inv = calcInvoicePaisa(order.items, termsOf(order));
     for (const l of order.items) {
       const kept = keptQty(l);
       if (kept <= 0) continue;

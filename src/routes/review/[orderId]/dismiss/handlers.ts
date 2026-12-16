@@ -1,6 +1,7 @@
 import { getServerSession } from '../../../../lib/context';
-import { prisma } from "../../../../lib/prisma";
+import { dismissReview, reviewResponse } from "../../../../lib/reviews";
 
+// "Skip": the popup does not come back for this order (the customer can still rate it from the bell)
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ orderId: string }> }
@@ -9,24 +10,11 @@ export async function PATCH(
   if (!session?.user?.id) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
-
-  const { orderId } = await params; // ✅ await here
-
-  // Security: ensure the order belongs to the user
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    select: { userId: true },
-  });
-
-  if (!order || order.userId !== session.user.id) {
-    return Response.json({ error: "Forbidden" }, { status: 403 });
+  const { orderId } = await params;
+  try {
+    await dismissReview(session.user.id, orderId);
+    return Response.json({ success: true });
+  } catch (e) {
+    return reviewResponse(e);
   }
-
-  // Mark review as shown without rating/comment
-  await prisma.order.update({
-    where: { id: orderId },
-    data: { reviewShown: true },
-  });
-
-  return Response.json({ success: true });
 }

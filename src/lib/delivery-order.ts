@@ -1,10 +1,12 @@
 // src/lib/delivery-order.ts
 // Shared by the delivery man's missing / return / full-return / deliver actions.
 // Every action: check the order is his and SHIPPED, apply the line changes, move stock, recalculate.
+import { notifyOrderDelivered } from "./notifications";
 import type { OrderStatus } from "@prisma/client";
 import { getServerSession } from "./context";
 import { prisma } from "./prisma";
-import { InvoiceError, assertLine, calcInvoice, recalcOrder, syncOrderStock } from "./invoice";
+import { InvoiceError, assertLine, calcInvoice, recalcOrder, syncOrderStock, termsOf, toPaisa } from "./invoice";
+import { PaymentError, lockCustomer, recordPayment, syncPaymentStatus } from "./payments";
 
 export type LineChange = {
   productId: string;
@@ -22,6 +24,7 @@ export class HttpError extends Error {
 export function respond(error: unknown, fallback: string) {
   if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status });
   if (error instanceof InvoiceError) return Response.json({ error: error.message }, { status: 400 });
+  if (error instanceof PaymentError) return Response.json({ error: error.message }, { status: 400 });
   if ((error as { code?: string }).code === "P2025")
     return Response.json({ error: "Order changed. Refresh to continue." }, { status: 409 });
   console.error(fallback, error);
@@ -41,7 +44,7 @@ export async function loadDeliveryOrder(id: string) {
   if (!order) throw new HttpError(404, "Order not found");
   if (order.deliveryCodeId !== me.deliveryCodeId) throw new HttpError(403, "This order is not assigned to you");
   if (order.status !== "SHIPPED") throw new HttpError(400, "Only SHIPPED orders can be changed");
-  return { order, deliveryCodeId: me.deliveryCodeId };
+  return { order, deliveryCodeId: me.deliveryCodeId, riderId: session.user.id };
 }
 
 type Loaded = Awaited<ReturnType<typeof loadDeliveryOrder>>;
@@ -75,21 +78,25 @@ export function applyChanges(order: Loaded["order"], changes: LineChange[]) {
   });
 }
 
-/** Saves the new lines (+ status / payment), moves stock for the difference and recalculates the invoice. */
+/**
+ * Saves the new lines (+ status), moves stock for the difference, recalculates the invoice and
+ * records the cash collected (if any). paymentStatus is never set by hand: it follows the payments.
+ * collect: taka taken from the customer now ("ORDER_TOTAL" = exactly this order's new total).
+ */
 export async function saveDeliveryChange(
   loaded: Loaded,
   afterLines: Loaded["order"]["items"],
-  next: { status?: OrderStatus; paymentStatus?: "DUE" | "PAID" },
+  next: { status?: OrderStatus; collect?: number | "ORDER_TOTAL" },
   note: string,
 ) {
-  const { order, deliveryCodeId } = loaded;
-  return prisma.$transaction(async (tx) => {
+  const { order, deliveryCodeId, riderId } = loaded;
+  const invoice = await prisma.$transaction(async (tx) => {
     // Claim this version: a double tap or a parallel admin edit gets 409 instead of counting twice
     await tx.order.update({
       where: { id: order.id, status: "SHIPPED", deliveryCodeId, updatedAt: order.updatedAt },
       data: {
         status: next.status,
-        paymentStatus: next.paymentStatus,
+        ...(next.status === "DELIVERED" ? { deliveredAt: new Date() } : next.status ? { deliveredAt: null } : {}),
         updatedAt: new Date(Math.max(Date.now(), order.updatedAt.getTime() + 1)),
       },
     });
@@ -116,14 +123,37 @@ export async function saveDeliveryChange(
       { status: next.status ?? order.status, lines: afterLines },
       note,
     );
-    return recalcOrder(tx, order.id);
+    const invoice = await recalcOrder(tx, order.id);
+    await lockCustomer(tx, order.userId);
+    const collect = next.collect === "ORDER_TOTAL" ? invoice.total : Number(next.collect ?? 0);
+    if (!Number.isFinite(collect) || collect < 0) throw new HttpError(400, "Collected amount must be 0 or more");
+    // At the door the delivery man takes money for THIS order only. Old dues are received by the office.
+    if (toPaisa(collect) > toPaisa(next.status === "RETURNED" ? 0 : invoice.total))
+      throw new HttpError(400, `Only this order's amount (৳${invoice.total.toFixed(2)}) can be taken at delivery. Old dues are received by the office.`);
+    if (toPaisa(collect) > 0)
+      await recordPayment(tx, {
+        userId: order.userId,
+        amount: collect,
+        method: "CASH",
+        orderId: order.id,
+        collectedById: riderId,
+        note: "Collected at delivery",
+        maxDue: true,
+      });
+    else await syncPaymentStatus(tx, order.userId);
+    return invoice;
   });
+  if (next.status === "DELIVERED") await notifyOrderDelivered(order.id);
+  return invoice;
 }
+
+/** Old app versions send paymentStatus PAID / DUE: PAID = this order's full amount collected */
+export const collectFromStatus = (paymentStatus: unknown) => (paymentStatus === "PAID" ? ("ORDER_TOTAL" as const) : 0);
 
 export const preview = (order: Loaded["order"], afterLines: Loaded["order"]["items"]) =>
   Response.json({
-    before: calcInvoice(order.items, order.offerPercent),
-    invoice: calcInvoice(afterLines, order.offerPercent),
+    before: calcInvoice(order.items, termsOf(order)),
+    invoice: calcInvoice(afterLines, termsOf(order)),
   });
 
 /** Turns the delivery app's { productId, returnedQuantity, reason } into the two return counters. */

@@ -1,22 +1,21 @@
+import { notifyOrderDelivered } from "../../../../lib/notifications";
 import type { OrderStatus } from '@prisma/client';
 import { getServerSession } from '../../../../lib/context';
 import { prisma } from '../../../../lib/prisma';
 import {
   InvoiceError,
-  OFFER_MIN_AMOUNT,
-  OFFER_PERCENT,
   assertLine,
   calcInvoice,
-  calcInvoicePaisa,
   cleanMoney,
   keptQty,
   recalcOrder,
   syncOrderStock,
-  toPaisa,
+  termsOf,
 } from '../../../../lib/invoice';
+import { applyProcessingOffer, getAppSettings } from '../../../../lib/offers';
+import { customerAccount, lockCustomer, paidPerOrder, syncPaymentStatus } from '../../../../lib/payments';
 
 const STATUSES: OrderStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RETURNED'];
-const PAYMENT = ['DUE', 'PARTIAL_PAID', 'PAID'];
 
 async function admin() {
   const session = await getServerSession();
@@ -50,7 +49,13 @@ export async function GET(
     });
     if (!order) return Response.json({ error: 'Order not found' }, { status: 404 });
 
-    return Response.json({ order, invoice: calcInvoice(order.items, order.offerPercent) });
+    // paid / due of this order (payments clear the oldest delivered orders first)
+    const [paidMap, account] = await Promise.all([paidPerOrder(prisma, order.userId), customerAccount(prisma, order.userId)]);
+    return Response.json({
+      order,
+      invoice: calcInvoice(order.items, termsOf(order)),
+      payment: { paid: paidMap.get(order.id) ?? 0, customerDue: account.due },
+    });
   } catch (error) {
     return fail(error, 'Internal server error');
   }
@@ -123,8 +128,8 @@ export async function PUT(
       return line;
     });
 
-    const before = calcInvoice(order.items, order.offerPercent);
-    const after = calcInvoice(afterLines, order.offerPercent);
+    const before = calcInvoice(order.items, termsOf(order));
+    const after = calcInvoice(afterLines, termsOf(order));
     if (preview) return Response.json({ before, invoice: after });
 
     await prisma.$transaction(async (tx) => {
@@ -157,14 +162,19 @@ export async function PUT(
         'Invoice edited by admin',
       );
       await recalcOrder(tx, id);
+      await lockCustomer(tx, order.userId);
+      await syncPaymentStatus(tx, order.userId);
     });
 
+    // A delivered order that got smaller may leave the customer paid in advance
+    const { due } = await customerAccount(prisma, order.userId);
     return Response.json({
       message: 'Order updated successfully',
       before,
       invoice: after,
-      // If the customer already paid the old amount, this is what to give back (negative = collect more)
-      refund: order.paymentStatus === 'PAID' ? (toPaisa(before.total) - toPaisa(after.total)) / 100 : 0,
+      customerDue: due,
+      // money the customer has paid beyond everything delivered: give back, or keep as advance
+      refund: due < 0 ? -due : 0,
     });
   } catch (error) {
     return fail(error, 'Internal server error');
@@ -179,12 +189,11 @@ export async function PATCH(
   try {
     if (!(await admin())) return Response.json({ error: 'Unauthorized' }, { status: 401 });
     const { id } = await params;
-    const { status, paymentStatus } = await req.json();
+    // paymentStatus is no longer set by hand: it follows the customer's payments (Admin > Customers)
+    const { status } = await req.json();
 
     if (status !== undefined && !STATUSES.includes(status))
       return Response.json({ error: 'Invalid status' }, { status: 400 });
-    if (paymentStatus !== undefined && !PAYMENT.includes(paymentStatus))
-      return Response.json({ error: 'Invalid payment status' }, { status: 400 });
 
     const order = await prisma.order.findUnique({ where: { id }, include: { items: true } });
     if (!order) return Response.json({ error: 'Order not found' }, { status: 404 });
@@ -194,7 +203,7 @@ export async function PATCH(
         where: { id, updatedAt: order.updatedAt },
         data: {
           status: status ?? undefined,
-          paymentStatus: paymentStatus ?? undefined,
+          ...(status && status !== order.status ? { deliveredAt: status === 'DELIVERED' ? new Date() : null } : {}),
           updatedAt: new Date(Math.max(Date.now(), order.updatedAt.getTime() + 1)),
         },
       });
@@ -209,11 +218,8 @@ export async function PATCH(
         }
       }
       // Leaving PENDING by hand gets the same offer rule as processing
-      if (order.status === 'PENDING' && status !== 'CANCELLED' && order.offerPercent === 0) {
-        const gross = calcInvoicePaisa(order.items, 0).gross;
-        if (gross > toPaisa(OFFER_MIN_AMOUNT))
-          await tx.order.update({ where: { id }, data: { offerPercent: OFFER_PERCENT } });
-      }
+      if (order.status === 'PENDING' && status !== 'CANCELLED' && order.offerPercent === 0 && order.bonusPercent === 0)
+        await applyProcessingOffer(tx, order, await getAppSettings(tx));
       await syncOrderStock(
         tx,
         order,
@@ -222,7 +228,10 @@ export async function PATCH(
         `Status ${order.status} → ${status} by admin`,
       );
       await recalcOrder(tx, id);
+      await lockCustomer(tx, order.userId);
+      await syncPaymentStatus(tx, order.userId);
     });
+    if (status === 'DELIVERED' && order.status !== 'DELIVERED') await notifyOrderDelivered(id);
 
     return Response.json({ message: 'Order status updated' });
   } catch (error) {
@@ -251,6 +260,8 @@ export async function DELETE(
         'Order deleted by admin',
       );
       await tx.order.delete({ where: { id } });
+      await lockCustomer(tx, order.userId);
+      await syncPaymentStatus(tx, order.userId);
     });
 
     return Response.json({ message: 'Order deleted successfully' });

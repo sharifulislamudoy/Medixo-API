@@ -12,18 +12,30 @@
 //   faultReturn   -> returned because of our mistake (wrong item, damaged, near expiry)
 //   returned      -> customer returned it by choice (customer side: no offer on it)
 //
-// Offer rule (agreed):
-//   gets the offer?  (ordered amount - customer returns) > 4000
+// Offer rule (agreed; amount and % are set by the admin and kept on each order when it is processed):
+//   gets the offer?  (ordered amount - customer returns) > minimum amount (4000 by default)
 //   how much?        offer % x (amount of the boxes the customer keeps)
+//   So: our mistakes (short / missing / fault return) never cost the customer the offer,
+//       the customer's own returns can.
+// Monthly offer (bonus %): on top, on the kept amount, no minimum.
 import type { OrderStatus, Prisma, StockMovementType } from "@prisma/client";
 import { moveStock, customerLabel } from "./stock";
 
 type Tx = Prisma.TransactionClient;
 
-/** Offer only when (ordered - customer returns) is ABOVE this amount (same as the existing "> 4000" rule). */
+/** Default offer minimum: orders processed before the admin setting existed use this. */
 export const OFFER_MIN_AMOUNT = 4000;
-/** Offer given when an order is processed above OFFER_MIN_AMOUNT. */
-export const OFFER_PERCENT = 1;
+
+/** The offer terms an order was processed with */
+export type OfferTerms = { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number };
+/** Use when only the plain amounts are needed */
+export const NO_OFFER: OfferTerms = { offerPercent: 0 };
+/** Picks the offer terms out of an order row */
+export const termsOf = (o: { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number }): OfferTerms => ({
+  offerPercent: o.offerPercent,
+  offerMinAmount: o.offerMinAmount ?? null,
+  bonusPercent: o.bonusPercent ?? 0,
+});
 /** Processing cancels orders of this amount or less (existing rule). */
 export const MIN_ORDER_AMOUNT = 500;
 
@@ -76,13 +88,23 @@ export type Invoice = {
   /** gross - customer returns: decides if the offer applies */
   offerBase: number;
   offerApplies: boolean;
+  /** minimum the offer needed */
+  offerMin: number;
+  /** order offer amount */
+  offerDiscount: number;
+  /** monthly offer amount */
+  bonusDiscount: number;
+  /** offerDiscount + bonusDiscount */
   discount: number;
   /** amount the customer pays */
   total: number;
 };
 
 /** Pure calculation, in paisa. Same input always gives the same result. */
-export function calcInvoicePaisa(lines: LineQty[], offerPercent: number) {
+export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
+  const offerPercent = terms.offerPercent;
+  const offerMin = terms.offerMinAmount ?? OFFER_MIN_AMOUNT;
+  const bonusPercent = terms.bonusPercent ?? 0;
   let gross = 0;
   let ourSide = 0;
   let customerReturns = 0;
@@ -94,14 +116,28 @@ export function calcInvoicePaisa(lines: LineQty[], offerPercent: number) {
   }
   const billed = gross - ourSide - customerReturns;
   const offerBase = gross - customerReturns;
-  const offerApplies = offerPercent > 0 && offerBase > toPaisa(OFFER_MIN_AMOUNT) && billed > 0;
-  const discount = offerApplies ? Math.round((billed * offerPercent) / 100) : 0;
-  return { gross, ourSide, customerReturns, billed, offerBase, offerApplies, discount, total: billed - discount };
+  const offerApplies = offerPercent > 0 && offerBase > toPaisa(offerMin) && billed > 0;
+  const offerDiscount = offerApplies ? Math.round((billed * offerPercent) / 100) : 0;
+  const bonusDiscount = bonusPercent > 0 && billed > 0 ? Math.round((billed * bonusPercent) / 100) : 0;
+  const discount = offerDiscount + bonusDiscount;
+  return {
+    gross,
+    ourSide,
+    customerReturns,
+    billed,
+    offerBase,
+    offerApplies,
+    offerMin: toPaisa(offerMin),
+    offerDiscount,
+    bonusDiscount,
+    discount,
+    total: billed - discount,
+  };
 }
 
 /** Same as calcInvoicePaisa, in taka (for API responses and screens). */
-export function calcInvoice(lines: LineQty[], offerPercent: number): Invoice {
-  const p = calcInvoicePaisa(lines, offerPercent);
+export function calcInvoice(lines: LineQty[], terms: OfferTerms): Invoice {
+  const p = calcInvoicePaisa(lines, terms);
   return {
     gross: toTaka(p.gross),
     ourSide: toTaka(p.ourSide),
@@ -109,6 +145,9 @@ export function calcInvoice(lines: LineQty[], offerPercent: number): Invoice {
     billed: toTaka(p.billed),
     offerBase: toTaka(p.offerBase),
     offerApplies: p.offerApplies,
+    offerMin: toTaka(p.offerMin),
+    offerDiscount: toTaka(p.offerDiscount),
+    bonusDiscount: toTaka(p.bonusDiscount),
     discount: toTaka(p.discount),
     total: toTaka(p.total),
   };
@@ -129,9 +168,9 @@ const lineSelect = {
 export async function recalcOrder(tx: Tx, orderId: string) {
   const order = await tx.order.findUniqueOrThrow({
     where: { id: orderId },
-    select: { offerPercent: true, items: { select: lineSelect } },
+    select: { offerPercent: true, offerMinAmount: true, bonusPercent: true, items: { select: lineSelect } },
   });
-  const inv = calcInvoice(order.items, order.offerPercent);
+  const inv = calcInvoice(order.items, termsOf(order));
   await tx.order.update({
     where: { id: orderId },
     data: { originalTotal: inv.gross, discountAmount: inv.discount, totalAmount: inv.total },

@@ -3,7 +3,7 @@
 import { getServerSession } from '../../lib/context';
 import { prisma } from '../../lib/prisma';
 import { moveStock, customerLabel } from "../../lib/stock";
-import { calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../../lib/invoice";
+import { NO_OFFER, calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
   try {
@@ -117,7 +117,7 @@ export async function POST(req: Request) {
     const calculatedTotal = toTaka(
       calcInvoicePaisa(
         orderItemsData.map((l: { quantity: number; price: number }) => ({ ...l, shortQuantity: 0, missingQuantity: 0, returnedQuantity: 0, faultReturnQuantity: 0 })),
-        0,
+        NO_OFFER,
       ).total,
     );
 

@@ -268,7 +268,7 @@ export class BoardController {
     });
     const orders = await prisma.order.findMany({
       where: { id: { in: board.sourceOrderIds } },
-      select: { status: true, offerPercent: true, items: true },
+      select: { status: true, offerPercent: true, offerMinAmount: true, bonusPercent: true, items: true },
     });
     const needs = needsByProduct(orders, () => null);
     const rows = board.items.map((item) => {

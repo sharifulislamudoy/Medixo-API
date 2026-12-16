@@ -128,7 +128,7 @@ export async function readDashboardAdminReviewsOrderFindmany() {
     where: {
       reviewRating: { not: null },
     },
-    orderBy: { updatedAt: "desc" },
+    orderBy: { reviewedAt: { sort: "desc", nulls: "last" } },
     select: {
       id: true,
       invoiceNo: true,

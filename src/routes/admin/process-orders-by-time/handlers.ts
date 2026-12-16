@@ -3,13 +3,13 @@ import { prisma } from '../../../lib/prisma';
 import { Prisma } from '@prisma/client';
 import {
   MIN_ORDER_AMOUNT,
-  OFFER_MIN_AMOUNT,
-  OFFER_PERCENT,
+  NO_OFFER,
   calcInvoicePaisa,
   recalcOrder,
   syncOrderStock,
   toPaisa,
 } from '../../../lib/invoice';
+import { applyProcessingOffer, getAppSettings } from '../../../lib/offers';
 
 // Define return type for the transaction
 interface ProcessResult {
@@ -44,6 +44,8 @@ export async function POST(req: Request) {
         });
 
         const pendingIds = pendingOrders.map((o) => o.id);
+
+        const settings = await getAppSettings(tx);
 
         // 2. Update them to PROCESSING
         if (pendingIds.length > 0) {
@@ -83,7 +85,7 @@ export async function POST(req: Request) {
 
         for (const order of ordersToProcess) {
           // Ordered amount (all boxes x locked price), in paisa
-          const gross = calcInvoicePaisa(order.items, 0).gross;
+          const gross = calcInvoicePaisa(order.items, NO_OFFER).gross;
           if (gross <= toPaisa(MIN_ORDER_AMOUNT)) {
             // Too small: cancel and give its boxes back to stock
             await tx.order.update({ where: { id: order.id }, data: { status: 'CANCELLED' } });
@@ -95,11 +97,8 @@ export async function POST(req: Request) {
               `Cancelled: order of ৳${MIN_ORDER_AMOUNT} or less`,
             );
           } else {
-            // Offer decided here; the amount is always recalculated from the lines
-            await tx.order.update({
-              where: { id: order.id },
-              data: { offerPercent: gross > toPaisa(OFFER_MIN_AMOUNT) ? OFFER_PERCENT : 0 },
-            });
+            // Offer decided here (Admin > Settings); the amount is always recalculated from the lines
+            await applyProcessingOffer(tx, order, settings);
           }
           await recalcOrder(tx, order.id);
         }
