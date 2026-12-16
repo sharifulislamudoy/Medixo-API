@@ -18,6 +18,8 @@
 //   So: our mistakes (short / missing / fault return) never cost the customer the offer,
 //       the customer's own returns can.
 // Monthly offer (bonus %): on top, on the kept amount, no minimum.
+// Personal product offer (extraDiscountPercent on a line): extra % off the boxes of that line the
+// customer keeps, on top of the rest. Set when the order is processed; kept on the line after that.
 import type { OrderStatus, Prisma, StockMovementType } from "@prisma/client";
 import { moveStock, customerLabel } from "./stock";
 
@@ -51,6 +53,9 @@ export type LineQty = {
   missingQuantity: number;
   returnedQuantity: number;
   faultReturnQuantity: number;
+  /** personal product offer: extra % off this line's kept boxes (0 = none). Required on purpose:
+   *  every place that reads lines must carry it, so it can never be dropped by mistake. */
+  extraDiscountPercent: number;
 };
 
 /** Boxes the customer keeps and pays for */
@@ -94,7 +99,9 @@ export type Invoice = {
   offerDiscount: number;
   /** monthly offer amount */
   bonusDiscount: number;
-  /** offerDiscount + bonusDiscount */
+  /** personal product offers */
+  extraDiscount: number;
+  /** offerDiscount + bonusDiscount + extraDiscount */
   discount: number;
   /** amount the customer pays */
   total: number;
@@ -108,18 +115,21 @@ export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
   let gross = 0;
   let ourSide = 0;
   let customerReturns = 0;
+  let extraDiscount = 0;
   for (const l of lines) {
     const p = toPaisa(l.price);
     gross += p * l.quantity;
     ourSide += p * (l.shortQuantity + l.missingQuantity + l.faultReturnQuantity);
     customerReturns += p * l.returnedQuantity;
+    const extra = l.extraDiscountPercent ?? 0;
+    if (extra > 0) extraDiscount += Math.round((p * keptQty(l) * extra) / 100);
   }
   const billed = gross - ourSide - customerReturns;
   const offerBase = gross - customerReturns;
   const offerApplies = offerPercent > 0 && offerBase > toPaisa(offerMin) && billed > 0;
   const offerDiscount = offerApplies ? Math.round((billed * offerPercent) / 100) : 0;
   const bonusDiscount = bonusPercent > 0 && billed > 0 ? Math.round((billed * bonusPercent) / 100) : 0;
-  const discount = offerDiscount + bonusDiscount;
+  const discount = offerDiscount + bonusDiscount + extraDiscount;
   return {
     gross,
     ourSide,
@@ -130,6 +140,7 @@ export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
     offerMin: toPaisa(offerMin),
     offerDiscount,
     bonusDiscount,
+    extraDiscount,
     discount,
     total: billed - discount,
   };
@@ -148,6 +159,7 @@ export function calcInvoice(lines: LineQty[], terms: OfferTerms): Invoice {
     offerMin: toTaka(p.offerMin),
     offerDiscount: toTaka(p.offerDiscount),
     bonusDiscount: toTaka(p.bonusDiscount),
+    extraDiscount: toTaka(p.extraDiscount),
     discount: toTaka(p.discount),
     total: toTaka(p.total),
   };
@@ -162,6 +174,7 @@ const lineSelect = {
   missingQuantity: true,
   returnedQuantity: true,
   faultReturnQuantity: true,
+  extraDiscountPercent: true,
 } as const;
 
 /** Recalculates and saves an order's totals from its lines. Call after ANY line change. */

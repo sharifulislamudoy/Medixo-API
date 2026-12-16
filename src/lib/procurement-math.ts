@@ -11,6 +11,7 @@ type Line = {
   missingQuantity: number;
   returnedQuantity: number;
   faultReturnQuantity: number;
+  extraDiscountPercent: number;
 };
 type Order = { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number; status: string; items: Line[] };
 

@@ -12,7 +12,7 @@ import {
   syncOrderStock,
   termsOf,
 } from '../../../../lib/invoice';
-import { applyProcessingOffer, getAppSettings } from '../../../../lib/offers';
+import { applyProcessingOffer, getAppSettings, releasePersonalOffers } from '../../../../lib/offers';
 import { customerAccount, lockCustomer, paidPerOrder, syncPaymentStatus } from '../../../../lib/payments';
 
 const STATUSES: OrderStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RETURNED'];
@@ -123,6 +123,8 @@ export async function PUT(
         missingQuantity: Number(i.missingQuantity ?? old?.missingQuantity ?? 0),
         returnedQuantity: Number(i.returnedQuantity ?? old?.returnedQuantity ?? 0),
         faultReturnQuantity: Number(i.faultReturnQuantity ?? old?.faultReturnQuantity ?? 0),
+        // a personal product offer stays on its line; a line added now has none
+        extraDiscountPercent: old?.extraDiscountPercent ?? 0,
       };
       assertLine(line, line.name);
       return line;
@@ -218,8 +220,10 @@ export async function PATCH(
         }
       }
       // Leaving PENDING by hand gets the same offer rule as processing
-      if (order.status === 'PENDING' && status !== 'CANCELLED' && order.offerPercent === 0 && order.bonusPercent === 0)
+      if (order.status === 'PENDING' && status !== 'CANCELLED' && order.offerPercent === 0 && order.bonusPercent === 0 && !order.personalOfferIds.length)
         await applyProcessingOffer(tx, order, await getAppSettings(tx));
+      // a cancelled order gives its one-time personal offers back
+      if (status === 'CANCELLED' && order.status !== 'CANCELLED') await releasePersonalOffers(tx, order);
       await syncOrderStock(
         tx,
         order,

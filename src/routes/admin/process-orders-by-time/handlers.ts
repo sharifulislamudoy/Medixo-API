@@ -70,7 +70,7 @@ export async function POST(req: Request) {
         });
 
         // 4. Merge orders per customer (by phone) and collect updated target order IDs
-        const { mergedCount, updatedTargetIds } = await mergeProcessingOrders(tx, processingOrders);
+        const { mergedCount, updatedTargetIds, placedAt } = await mergeProcessingOrders(tx, processingOrders);
 
         // 5. Apply cancellation (≤500) and discount (>4000) to all orders that are now in PROCESSING
         //    and were affected by this run (i.e., their IDs are in updatedTargetIds or were originally pending)
@@ -98,7 +98,7 @@ export async function POST(req: Request) {
             );
           } else {
             // Offer decided here (Admin > Settings); the amount is always recalculated from the lines
-            await applyProcessingOffer(tx, order, settings);
+            await applyProcessingOffer(tx, { ...order, placedAt: placedAt.get(order.id) }, settings);
           }
           await recalcOrder(tx, order.id);
         }
@@ -129,7 +129,7 @@ export async function POST(req: Request) {
 async function mergeProcessingOrders(
   tx: Prisma.TransactionClient,
   orders: any[]
-): Promise<{ mergedCount: number; updatedTargetIds: string[] }> {
+): Promise<{ mergedCount: number; updatedTargetIds: string[]; placedAt: Map<string, Date[]> }> {
   // Group by customerPhone
   const groups = new Map<string, any[]>();
   for (const order of orders) {
@@ -140,6 +140,8 @@ async function mergeProcessingOrders(
 
   let mergedCount = 0;
   const updatedTargetIds: string[] = [];
+  // when each merged order was placed (a personal offer counts if ANY of them falls in its window)
+  const placedAt = new Map<string, Date[]>();
 
   for (const [phone, group] of groups.entries()) {
     if (group.length <= 1) continue;
@@ -227,6 +229,10 @@ async function mergeProcessingOrders(
 
     // Delete all source orders in one query
     if (sourceIdsToDelete.length > 0) {
+      placedAt.set(target.id, [target.orderDate, ...sources.map((o) => o.orderDate)]);
+      // personal offers the merged orders already used stay with the target
+      const offerIds = [...new Set([target, ...sources].flatMap((o) => o.personalOfferIds ?? []))];
+      if (offerIds.length) await tx.order.update({ where: { id: target.id }, data: { personalOfferIds: offerIds } });
       await tx.order.deleteMany({
         where: { id: { in: sourceIdsToDelete } },
       });
@@ -235,5 +241,5 @@ async function mergeProcessingOrders(
     }
   }
 
-  return { mergedCount, updatedTargetIds };
+  return { mergedCount, updatedTargetIds, placedAt };
 }

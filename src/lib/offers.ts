@@ -17,6 +17,11 @@ export type AppSettingsValue = {
   monthlyOfferMin: number;
   monthlyOfferPercent: number;
   inactiveAfterDays: number;
+  reorderReminders: boolean;
+  tierTarget: number;
+  tierDailyMin: number;
+  tierGoldNearPercent: number;
+  tierSilverMinDays: number;
 };
 
 export const DEFAULT_SETTINGS: AppSettingsValue = {
@@ -26,6 +31,11 @@ export const DEFAULT_SETTINGS: AppSettingsValue = {
   monthlyOfferMin: 100000,
   monthlyOfferPercent: 1,
   inactiveAfterDays: 14,
+  reorderReminders: true,
+  tierTarget: 100000,
+  tierDailyMin: 500,
+  tierGoldNearPercent: 80,
+  tierSilverMinDays: 4,
 };
 
 export async function getAppSettings(db: Db): Promise<AppSettingsValue> {
@@ -58,7 +68,24 @@ export function readSettings(b: Record<string, unknown>): AppSettingsValue {
     monthlyOfferMin: money("monthlyOfferMin", 100_000_000),
     monthlyOfferPercent: pct("monthlyOfferPercent"),
     inactiveAfterDays: days,
+    // on unless the admin turned it off
+    reorderReminders: b?.reorderReminders !== false,
+    ...tierRules(b),
   };
+}
+
+/** Tier rules; a value not sent keeps the default (older admin screens do not send them) */
+function tierRules(b: Record<string, unknown>) {
+  const num = (k: string, def: number) => (b?.[k] === undefined || b?.[k] === null || b?.[k] === "" ? def : Number(b[k]));
+  const target = num("tierTarget", DEFAULT_SETTINGS.tierTarget);
+  const dailyMin = num("tierDailyMin", DEFAULT_SETTINGS.tierDailyMin);
+  const near = num("tierGoldNearPercent", DEFAULT_SETTINGS.tierGoldNearPercent);
+  const days = num("tierSilverMinDays", DEFAULT_SETTINGS.tierSilverMinDays);
+  if (!Number.isFinite(target) || target < 1 || target > 100_000_000) throw new SettingsError("Tier target: enter an amount from 1 to 10,00,00,000.");
+  if (!Number.isFinite(dailyMin) || dailyMin < 0 || dailyMin > target) throw new SettingsError("Daily minimum: 0 up to the target.");
+  if (!Number.isFinite(near) || near < 1 || near > 100) throw new SettingsError("Gold: enter 1 to 100 % of the target.");
+  if (!Number.isInteger(days) || days < 1 || days > 31) throw new SettingsError("Silver: enter 1 to 31 days.");
+  return { tierTarget: Math.round(target * 100) / 100, tierDailyMin: Math.round(dailyMin * 100) / 100, tierGoldNearPercent: near, tierSilverMinDays: days };
 }
 
 /** Customer's delivered amount in a Dhaka calendar month (what the monthly offer and points count) */
@@ -73,15 +100,28 @@ export async function deliveredInMonth(db: Db, userId: string, monthKey: string)
 
 /**
  * Decides an order's offer when it is processed (and again if processing runs again before delivery).
+ *   order offer    settings (e.g. above ৳4000 → 1%), or a better personal ORDER offer of this shop
+ *   monthly offer  settings (once a month)
+ *   product offers personal PRODUCT offers → extra % on those lines
+ * Personal offers count when the order was PLACED inside the offer's window.
  * Returns the terms written on the order.
  */
 export async function applyProcessingOffer(
   tx: Prisma.TransactionClient,
-  order: { id: string; userId: string; orderDate: Date; items: Parameters<typeof calcInvoicePaisa>[0] },
+  order: {
+    id: string;
+    userId: string;
+    orderDate: Date;
+    personalOfferIds?: string[] | null;
+    /** merged orders: when each part was placed (default: orderDate) */
+    placedAt?: Date[];
+    items: (Parameters<typeof calcInvoicePaisa>[0][number] & { id: string; productId: string })[];
+  },
   settings: AppSettingsValue,
 ) {
   const gross = calcInvoicePaisa(order.items, NO_OFFER).gross;
-  const offerPercent = settings.orderOfferPercent > 0 && gross > toPaisa(settings.orderOfferMin) ? settings.orderOfferPercent : 0;
+  let offerPercent = settings.orderOfferPercent > 0 && gross > toPaisa(settings.orderOfferMin) ? settings.orderOfferPercent : 0;
+  let offerMinAmount: number = settings.orderOfferMin;
 
   let bonusPercent = 0;
   if (settings.monthlyOfferEnabled && settings.monthlyOfferPercent > 0) {
@@ -101,7 +141,61 @@ export async function applyProcessingOffer(
       if (toPaisa(last) >= toPaisa(settings.monthlyOfferMin)) bonusPercent = settings.monthlyOfferPercent;
     }
   }
-  const terms = { offerPercent, offerMinAmount: settings.orderOfferMin, bonusPercent };
-  await tx.order.update({ where: { id: order.id }, data: terms });
+
+  // ---- personal offers
+  const had = order.personalOfferIds ?? [];
+  const placed = order.placedAt?.length ? order.placedAt : [order.orderDate];
+  const first = new Date(Math.min(...placed.map((d) => d.getTime())));
+  const last = new Date(Math.max(...placed.map((d) => d.getTime())));
+  const candidates = (
+    await tx.customerOffer.findMany({
+      // an offer this order already had stays, even if it was cancelled later (the shop was promised it)
+      where: { userId: order.userId, OR: [{ cancelledAt: null }, { id: { in: had } }], startsAt: { lte: last }, endsAt: { gt: first } },
+      orderBy: { createdAt: "asc" },
+    })
+  )
+    // placed inside the window (for a merged order: any of its parts)
+    .filter((o) => placed.some((d) => o.startsAt <= d && d < o.endsAt))
+    // a one-time offer used by ANOTHER order is gone
+    .filter((o) => !o.oneTime || !o.usedAt || had.includes(o.id));
+  const used: string[] = [];
+
+  // better order offer: the highest one whose minimum this order passes
+  const orderOffer = candidates
+    .filter((o) => o.kind === "ORDER" && gross > toPaisa(o.minAmount ?? 0))
+    .sort((a, b) => b.percent - a.percent)[0];
+  if (orderOffer && orderOffer.percent > offerPercent) {
+    offerPercent = orderOffer.percent;
+    offerMinAmount = orderOffer.minAmount ?? 0;
+    used.push(orderOffer.id);
+  }
+
+  // product offers: highest extra % per product
+  const extraFor = new Map<string, { percent: number; id: string }>();
+  for (const o of candidates.filter((c) => c.kind === "PRODUCT"))
+    for (const pid of o.productIds) if ((extraFor.get(pid)?.percent ?? 0) < o.percent) extraFor.set(pid, { percent: o.percent, id: o.id });
+  for (const line of order.items) {
+    const e = extraFor.get(line.productId);
+    const next = e?.percent ?? 0;
+    if (e && !used.includes(e.id)) used.push(e.id);
+    if (line.extraDiscountPercent !== next) await tx.orderItem.update({ where: { id: line.id }, data: { extraDiscountPercent: next } });
+  }
+
+  // one-time offers: mark used; free the ones this order no longer uses
+  const now = new Date();
+  const freed = had.filter((id) => !used.includes(id));
+  if (freed.length) await tx.customerOffer.updateMany({ where: { id: { in: freed }, oneTime: true }, data: { usedAt: null } });
+  if (used.length) await tx.customerOffer.updateMany({ where: { id: { in: used }, oneTime: true, usedAt: null }, data: { usedAt: now } });
+
+  const terms = { offerPercent, offerMinAmount, bonusPercent };
+  await tx.order.update({ where: { id: order.id }, data: { ...terms, personalOfferIds: used } });
   return terms;
+}
+
+/** A cancelled order gives its one-time personal offers back */
+export async function releasePersonalOffers(tx: Prisma.TransactionClient, order: { id: string; personalOfferIds?: string[] | null }) {
+  const ids = order.personalOfferIds ?? [];
+  if (!ids.length) return;
+  await tx.customerOffer.updateMany({ where: { id: { in: ids }, oneTime: true }, data: { usedAt: null } });
+  await tx.order.update({ where: { id: order.id }, data: { personalOfferIds: [] } });
 }

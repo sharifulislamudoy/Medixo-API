@@ -5,7 +5,7 @@ import { emitToUser } from "./realtime";
 
 export type NotificationView = {
   id: string;
-  type: "ORDER_DELIVERED";
+  type: "ORDER_DELIVERED" | "REORDER_REMINDER";
   title: string;
   body: string;
   orderId: string | null;

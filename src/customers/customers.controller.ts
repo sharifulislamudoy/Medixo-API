@@ -14,6 +14,7 @@ import { toPaisa, toTaka } from "../lib/invoice";
 import { DEFAULT_SETTINGS, SettingsError, getAppSettings, readSettings } from "../lib/offers";
 import { customerAccount, dueByCustomer, lockCustomer, paidPerOrder, syncPaymentStatus } from "../lib/payments";
 import { receivePayment, type ReceiveBody } from "../lib/receive-payment";
+import { tierRank, tiersFor } from "../lib/tiers";
 import { TAKA_PER_POINT, activityOf, customerStats, pointsFor, type ActivityStatus } from "../lib/customer-stats";
 import { addMonths, dhakaDayKey, dhakaMonthKey, dhakaMonthRange } from "../lib/dhaka-time";
 
@@ -98,7 +99,7 @@ export class CustomersController {
   @Get("admin/customers/insights")
   async insights(
     @Req() req: Request,
-    @Query() q: { from?: string; to?: string; status?: string; q?: string; due?: string; sort?: string; dir?: string },
+    @Query() q: { from?: string; to?: string; status?: string; q?: string; due?: string; tier?: string; tierDown?: string; sort?: string; dir?: string },
   ) {
     await admin(req);
     const settings = await getAppSettings(prisma);
@@ -135,6 +136,7 @@ export class CustomersController {
         GROUP BY o."userId"`,
       dueByCustomer(prisma),
     ]);
+    const tierInfo = await tiersFor(users.map((u) => u.id), now);
     const map = <T extends { userId: string }>(rows: T[]) => new Map(rows.map((r) => [r.userId, r]));
     const S = map(span), R = map(range), T = map(thisMonth), L = map(lastMonth), D30 = map(last30), P90 = map(prev90), LIFE = map(life);
     const B90 = new Map(before90.map((r) => [r.userId, Number(r.n)]));
@@ -179,8 +181,15 @@ export class CustomersController {
         due: Math.max(0, dues.get(u.id) ?? 0),
         advance: Math.max(0, -(dues.get(u.id) ?? 0)),
         status,
+        // tier = last finished month; soFar = this month until now; change = last month vs the one before
+        tier: tierInfo.tiers.get(u.id)?.tier ?? "NONE",
+        tierSoFar: tierInfo.tiers.get(u.id)?.soFar ?? "NONE",
+        tierChange: tierInfo.tiers.get(u.id)?.change ?? "SAME",
+        tierRank: tierRank(tierInfo.tiers.get(u.id)?.tier ?? "NONE"),
       };
     });
+    const tierCounts = rows.reduce<Record<string, number>>((c, r) => ((c[r.tier] = (c[r.tier] ?? 0) + 1), c), {});
+    const tierDown = rows.filter((r) => r.tierChange === "DOWN").length;
     const counts = rows.reduce<Record<string, number>>((c, r) => ((c[r.status] = (c[r.status] ?? 0) + 1), c), {});
     const totals = {
       due: toTaka(rows.reduce((s, r) => s + toPaisa(r.due), 0)),
@@ -189,6 +198,8 @@ export class CustomersController {
     };
     if (q.status) rows = rows.filter((r) => r.status === q.status);
     if (q.due === "1") rows = rows.filter((r) => r.due > 0);
+    if (q.tier) rows = rows.filter((r) => r.tier === q.tier);
+    if (q.tierDown === "1") rows = rows.filter((r) => r.tierChange === "DOWN");
     const text = q.q?.trim().toLowerCase();
     if (text) rows = rows.filter((r) => [r.name, r.shopName, r.phone, r.address].some((v) => v?.toLowerCase().includes(text)));
     const key = (q.sort ?? "rangeTotal") as keyof (typeof rows)[number];
@@ -202,7 +213,7 @@ export class CustomersController {
       const yv = y instanceof Date ? y.getTime() : (y as number | string);
       return xv < yv ? -sign : xv > yv ? sign : 0;
     });
-    return { from: dhakaDayKey(from), to: dhakaDayKey(new Date(to.getTime() - 1)), counts, totals, inactiveAfterDays: settings.inactiveAfterDays, customers: rows };
+    return { from: dhakaDayKey(from), to: dhakaDayKey(new Date(to.getTime() - 1)), counts, tierCounts, tierDown, tierRules: tierInfo.rules, totals, inactiveAfterDays: settings.inactiveAfterDays, customers: rows };
   }
 
   @Get("admin/customers/:id")

@@ -64,6 +64,7 @@ model User {
   role                   Role                    @default(SHOP_OWNER)
   payments               Payment[]
   notifications          Notification[]
+  personalOffers         CustomerOffer[]
   status                 UserStatus              @default(PENDING)
   createdAt              DateTime                @default(now())
   orders                 Order[]
@@ -269,6 +270,8 @@ model Order {
   reviewedAt       DateTime?
   /// when it was marked delivered (the "delivered today" lists use this)
   deliveredAt      DateTime?
+  /// personal offers (CustomerOffer ids) used on this order
+  personalOfferIds String[] @default([])
   notifications    Notification[]
 }
 
@@ -291,6 +294,8 @@ model OrderItem {
   shortQuantity    Int      @default(0)
   /// Returned because of our mistake: wrong item, damaged, near expiry
   faultReturnQuantity Int   @default(0)
+  /// Extra % off this line from a personal product offer (set when the order is processed)
+  extraDiscountPercent Float @default(0)
   createdAt        DateTime @default(now())
 }
 
@@ -699,6 +704,16 @@ model AppSettings {
   monthlyOfferPercent Float    @default(1)
   /// A regular customer is "inactive" after this many days without an order
   inactiveAfterDays   Int      @default(14)
+  /// Smart reorder: remind shops (bell) when items they buy regularly are due again
+  reorderReminders    Boolean  @default(true)
+  /// Customer tiers (Diamond / Platinum / Gold / Silver / Bronze), counted per calendar month
+  tierTarget          Float    @default(100000)
+  /// a day counts as "ordered" for Diamond / daily Gold only from this amount
+  tierDailyMin        Float    @default(500)
+  /// Gold: at least this % of the target
+  tierGoldNearPercent Float    @default(80)
+  /// Silver: ordered on at least this many days in the month (about once a week)
+  tierSilverMinDays   Int      @default(4)
   updatedAt           DateTime @updatedAt
 }
 
@@ -737,6 +752,8 @@ model Payment {
 
 enum NotificationType {
   ORDER_DELIVERED
+  /// "Time to reorder": items the shop usually buys again by now
+  REORDER_REMINDER
 }
 
 /// A message in the customer's bell. One per order and type (a re-delivery does not send it twice).
@@ -754,4 +771,37 @@ model Notification {
 
   @@unique([orderId, type])
   @@index([userId, createdAt])
+  @@index([userId, type, createdAt])
+}
+
+enum CustomerOfferKind {
+  /// a better order offer (e.g. 2% instead of 1%) on orders placed in the window
+  ORDER
+  /// extra % off chosen products on orders placed in the window
+  PRODUCT
+}
+
+/// A personal offer the admin gives one shop (phone call: "order by tomorrow and get 2%").
+/// Counts for orders PLACED between startsAt and endsAt; applied when the order is processed.
+model CustomerOffer {
+  id          String            @id @default(cuid())
+  userId      String
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind        CustomerOfferKind
+  percent     Float
+  /// ORDER: the order must be above this (empty = no minimum)
+  minAmount   Float?
+  /// PRODUCT: the products it is for
+  productIds  String[]          @default([])
+  startsAt    DateTime
+  endsAt      DateTime
+  /// only the first order that uses it
+  oneTime     Boolean           @default(false)
+  usedAt      DateTime?
+  cancelledAt DateTime?
+  note        String?
+  createdById String?
+  createdAt   DateTime          @default(now())
+
+  @@index([userId, endsAt])
 }

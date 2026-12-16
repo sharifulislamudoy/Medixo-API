@@ -116,7 +116,7 @@ export async function POST(req: Request) {
     // New orders have no offer yet (it is decided when the order is processed)
     const calculatedTotal = toTaka(
       calcInvoicePaisa(
-        orderItemsData.map((l: { quantity: number; price: number }) => ({ ...l, shortQuantity: 0, missingQuantity: 0, returnedQuantity: 0, faultReturnQuantity: 0 })),
+        orderItemsData.map((l: { quantity: number; price: number }) => ({ ...l, shortQuantity: 0, missingQuantity: 0, returnedQuantity: 0, faultReturnQuantity: 0, extraDiscountPercent: 0 })),
         NO_OFFER,
       ).total,
     );
