@@ -65,6 +65,7 @@ model User {
   payments               Payment[]
   notifications          Notification[]
   personalOffers         CustomerOffer[]
+  loginEvents            LoginEvent[]
   status                 UserStatus              @default(PENDING)
   createdAt              DateTime                @default(now())
   orders                 Order[]
@@ -714,6 +715,13 @@ model AppSettings {
   tierGoldNearPercent Float    @default(80)
   /// Silver: ordered on at least this many days in the month (about once a week)
   tierSilverMinDays   Int      @default(4)
+  /// Printed invoice header and the link in its barcode
+  invoiceCompany      String   @default("Medixo")
+  invoiceAddress      String   @default("")
+  invoicePhone        String   @default("")
+  invoiceEmail        String   @default("")
+  /// customer website; the barcode opens <this>/orders/<invoice no>
+  customerSiteUrl     String   @default("http://localhost:3000")
   updatedAt           DateTime @updatedAt
 }
 
@@ -804,4 +812,41 @@ model CustomerOffer {
   createdAt   DateTime          @default(now())
 
   @@index([userId, endsAt])
+}
+
+enum LoginEndReason {
+  /// signed out by the user
+  LOGOUT
+  /// the same account signed in on another device (one device per account)
+  OTHER_DEVICE
+  /// admin changed the password
+  PASSWORD_CHANGED
+}
+
+/// Every sign-in attempt (Reports > Session analytics). A successful one stays linked to its session
+/// (tokenDigest) so the app can tell a device "you were signed out because you signed in elsewhere".
+model LoginEvent {
+  id          String          @id @default(cuid())
+  userId      String?
+  user        User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phone       String
+  role        String
+  success     Boolean
+  /// why it failed: WRONG_PASSWORD, NOT_APPROVED
+  failReason  String?
+  ip          String?
+  userAgent   String?
+  /// random id the app keeps in the browser: tells devices apart
+  deviceId    String?
+  /// MOBILE, TABLET or DESKTOP
+  deviceType  String?
+  os          String?
+  browser     String?
+  tokenDigest String?         @unique
+  endedAt     DateTime?
+  endReason   LoginEndReason?
+  createdAt   DateTime        @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
 }

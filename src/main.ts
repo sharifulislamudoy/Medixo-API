@@ -8,6 +8,8 @@ import {NotificationsController} from "./notifications/notifications.controller"
 import {DuesController} from "./dues/dues.controller";
 import {ReorderController} from "./reorder/reorder.controller";
 import {InsightsController} from "./insights/insights.controller";
+import {InvoicesController} from "./invoices/invoices.controller";
+import {SessionsReportController} from "./reports/sessions.controller";
 import {startReorderReminders} from "./lib/reorder";
 import {startRealtime} from "./lib/realtime";
 import {resyncAllPaymentStatus} from "./lib/payments";
@@ -24,7 +26,7 @@ import { prisma } from "./lib/prisma";
 import { MediaController } from "./media.controller";
 @Controller("health")
 class HealthController { @Get() async health() { await prisma.$queryRaw`SELECT 1`; return {ok:true}; } }
-@Module({controllers:[SupplierAccounts,BoardController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
+@Module({controllers:[SupplierAccounts,BoardController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
 class AppModule {}
 async function bootstrap() {
   process.env.TZ ||= "Asia/Dhaka";

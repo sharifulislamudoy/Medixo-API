@@ -22,6 +22,11 @@ export type AppSettingsValue = {
   tierDailyMin: number;
   tierGoldNearPercent: number;
   tierSilverMinDays: number;
+  invoiceCompany: string;
+  invoiceAddress: string;
+  invoicePhone: string;
+  invoiceEmail: string;
+  customerSiteUrl: string;
 };
 
 export const DEFAULT_SETTINGS: AppSettingsValue = {
@@ -36,6 +41,11 @@ export const DEFAULT_SETTINGS: AppSettingsValue = {
   tierDailyMin: 500,
   tierGoldNearPercent: 80,
   tierSilverMinDays: 4,
+  invoiceCompany: "Medixo",
+  invoiceAddress: "",
+  invoicePhone: "",
+  invoiceEmail: "",
+  customerSiteUrl: "http://localhost:3000",
 };
 
 export async function getAppSettings(db: Db): Promise<AppSettingsValue> {
@@ -71,7 +81,29 @@ export function readSettings(b: Record<string, unknown>): AppSettingsValue {
     // on unless the admin turned it off
     reorderReminders: b?.reorderReminders !== false,
     ...tierRules(b),
+    ...invoiceSettings(b),
   };
+}
+
+/** Printed invoice header and the customer site address (for the barcode link) */
+function invoiceSettings(b: Record<string, unknown>) {
+  const text = (k: keyof AppSettingsValue, max: number) => {
+    const v = b?.[k];
+    if (v === undefined || v === null) return String(DEFAULT_SETTINGS[k]);
+    if (typeof v !== "string") throw new SettingsError("Invoice details must be text.");
+    const t = v.trim();
+    if (t.length > max) throw new SettingsError(`Invoice details: at most ${max} letters.`);
+    return t;
+  };
+  const company = text("invoiceCompany", 80);
+  if (!company) throw new SettingsError("Invoice: enter the company name.");
+  const site = text("customerSiteUrl", 200).replace(/\/+$/, "");
+  let ok = false;
+  try {
+    ok = ["http:", "https:"].includes(new URL(site).protocol);
+  } catch {}
+  if (!ok) throw new SettingsError("Customer website must start with http:// or https:// (e.g. https://medixo.com.bd).");
+  return { invoiceCompany: company, invoiceAddress: text("invoiceAddress", 200), invoicePhone: text("invoicePhone", 60), invoiceEmail: text("invoiceEmail", 100), customerSiteUrl: site };
 }
 
 /** Tier rules; a value not sent keeps the default (older admin screens do not send them) */

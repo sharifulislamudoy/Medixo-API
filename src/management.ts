@@ -57,8 +57,10 @@ export const extraControllers = [
     if(!user) return Response.json({error:"User not found"},{status:404});
     if(user.role==="ADMIN") return invalid("Admin passwords cannot be changed here");
     const hashed=await bcrypt.hash(password,10);
-    const [, sessions]=await prisma.$transaction([
+    const old=await prisma.session.findMany({where:{userId:id},select:{token:true}});
+    const [, , sessions]=await prisma.$transaction([
       prisma.user.update({where:{id},data:{password:hashed}}),
+      prisma.loginEvent.updateMany({where:{tokenDigest:{in:old.map(o=>o.token)},endedAt:null},data:{endedAt:new Date(),endReason:"PASSWORD_CHANGED"}}),
       prisma.session.deleteMany({where:{userId:id}}),
     ]);
     return Response.json({ok:true,signedOutSessions:sessions.count});

@@ -14,7 +14,12 @@ export async function authenticate(req: Incoming) {
     where: { token: digest(value.slice(7)) },
     select: { createdAt: true, user: { select: { id:true, name:true, email:true, phone:true, shopName:true, role:true, status:true, deliveryCodeId:true } } }
   });
-  if (!record || record.createdAt.getTime() + lifetime <= Date.now() || record.user.status !== "APPROVED")
+  if (!record) {
+    // signed in on another device since → say so, so the app can explain why it signed out
+    const ended = await prisma.loginEvent.findUnique({ where: { tokenDigest: digest(value.slice(7)) }, select: { endReason: true } });
+    throw new UnauthorizedException(ended?.endReason === "OTHER_DEVICE" ? "SIGNED_IN_ELSEWHERE" : undefined);
+  }
+  if (record.createdAt.getTime() + lifetime <= Date.now() || record.user.status !== "APPROVED")
     throw new UnauthorizedException();
   return record.user;
 }
