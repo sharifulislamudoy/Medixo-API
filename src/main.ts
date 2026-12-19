@@ -9,6 +9,7 @@ import {DuesController} from "./dues/dues.controller";
 import {ReorderController} from "./reorder/reorder.controller";
 import {InsightsController} from "./insights/insights.controller";
 import {InvoicesController} from "./invoices/invoices.controller";
+import {CheckoutController} from "./checkout/checkout.controller";
 import {SessionsReportController} from "./reports/sessions.controller";
 import {startReorderReminders} from "./lib/reorder";
 import {startRealtime} from "./lib/realtime";
@@ -26,10 +27,11 @@ import { prisma } from "./lib/prisma";
 import { MediaController } from "./media.controller";
 @Controller("health")
 class HealthController { @Get() async health() { await prisma.$queryRaw`SELECT 1`; return {ok:true}; } }
-@Module({controllers:[SupplierAccounts,BoardController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
+@Module({controllers:[SupplierAccounts,BoardController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,CheckoutController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
 class AppModule {}
 async function bootstrap() {
-  process.env.TZ ||= "Asia/Dhaka";
+  // No server time zone needed: every Dhaka day/month is worked out in src/lib/dhaka-time.ts
+  // (Vercel does not allow setting TZ, and runs in UTC).
   await prisma.$connect();
   const app = await NestFactory.create(AppModule);
   app.enableShutdownHooks();

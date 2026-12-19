@@ -38,8 +38,8 @@ export const termsOf = (o: { offerPercent: number; offerMinAmount?: number | nul
   offerMinAmount: o.offerMinAmount ?? null,
   bonusPercent: o.bonusPercent ?? 0,
 });
-/** Processing cancels orders of this amount or less (existing rule). */
-export const MIN_ORDER_AMOUNT = 500;
+// (The old fixed "৳500 or less is cancelled at processing" rule is gone: the minimum delivery amount is
+// now a setting, checked at dispatch — see lib/order-checks.ts.)
 
 export const toPaisa = (taka: number) => Math.round(taka * 100);
 export const toTaka = (paisa: number) => paisa / 100;
@@ -103,9 +103,16 @@ export type Invoice = {
   extraDiscount: number;
   /** offerDiscount + bonusDiscount + extraDiscount */
   discount: number;
-  /** amount the customer pays */
+  /** billed - discount, before rounding */
+  beforeRound: number;
+  /** rounding to whole taka (+ or −) */
+  round: number;
+  /** amount the customer pays: always whole taka */
   total: number;
 };
+
+/** Whole taka: 50 paisa or more goes up, less than 50 paisa goes down (12.50 → 13, 12.49 → 12). In paisa. */
+export const roundTakaPaisa = (paisa: number) => Math.floor((paisa + 50) / 100) * 100;
 
 /** Pure calculation, in paisa. Same input always gives the same result. */
 export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
@@ -130,6 +137,8 @@ export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
   const offerDiscount = offerApplies ? Math.round((billed * offerPercent) / 100) : 0;
   const bonusDiscount = bonusPercent > 0 && billed > 0 ? Math.round((billed * bonusPercent) / 100) : 0;
   const discount = offerDiscount + bonusDiscount + extraDiscount;
+  const beforeRound = billed - discount;
+  const total = roundTakaPaisa(beforeRound);
   return {
     gross,
     ourSide,
@@ -142,7 +151,9 @@ export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
     bonusDiscount,
     extraDiscount,
     discount,
-    total: billed - discount,
+    beforeRound,
+    round: total - beforeRound,
+    total,
   };
 }
 
@@ -161,6 +172,8 @@ export function calcInvoice(lines: LineQty[], terms: OfferTerms): Invoice {
     bonusDiscount: toTaka(p.bonusDiscount),
     extraDiscount: toTaka(p.extraDiscount),
     discount: toTaka(p.discount),
+    beforeRound: toTaka(p.beforeRound),
+    round: toTaka(p.round),
     total: toTaka(p.total),
   };
 }

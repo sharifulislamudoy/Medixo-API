@@ -3,7 +3,8 @@
 import { getServerSession } from '../../lib/context';
 import { prisma } from '../../lib/prisma';
 import { moveStock, customerLabel } from "../../lib/stock";
-import { NO_OFFER, calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../../lib/invoice";
+import { dhakaDayStart } from "../../lib/dhaka-time";
+import { NO_OFFER, calcInvoicePaisa, cleanMoney, roundTakaPaisa, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
   try {
@@ -36,15 +37,9 @@ export async function POST(req: Request) {
     }
 
     // Compute today's cutoff DateTime
-    const todayCutoff = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      cutoffHour,
-      cutoffMinute,
-      0,
-      0
-    );
+    // (Dhaka time, whatever time zone the server runs in — Vercel runs in UTC)
+    const dayStart = dhakaDayStart(now);
+    const todayCutoff = new Date(dayStart.getTime() + (cutoffHour * 60 + cutoffMinute) * 60_000);
 
     // Determine if this order is placed after cutoff
     const isAfterCutoff = now > todayCutoff;
@@ -118,9 +113,10 @@ export async function POST(req: Request) {
       calcInvoicePaisa(
         orderItemsData.map((l: { quantity: number; price: number }) => ({ ...l, shortQuantity: 0, missingQuantity: 0, returnedQuantity: 0, faultReturnQuantity: 0, extraDiscountPercent: 0 })),
         NO_OFFER,
-      ).total,
+      ).billed,
     );
 
+    // the bag's sum of price × qty (before any discount or rounding)
     if (Math.abs(toPaisa(calculatedTotal) - toPaisa(totalPrice)) > 1) {
       return Response.json({ error: 'Total price mismatch' }, { status: 400 });
     }
@@ -131,15 +127,9 @@ export async function POST(req: Request) {
     // -------------------------------
     // Delivery date calculation
     // -------------------------------
-    let deliveryDate: Date;
-    if (isAfterCutoff) {
-      // After cutoff → next day delivery
-      deliveryDate = new Date(now);
-      deliveryDate.setDate(now.getDate() + 1);
-    } else {
-      deliveryDate = new Date(now);
-    }
-    deliveryDate.setHours(23, 59, 59, 999);
+    // end of today in Dhaka, or end of tomorrow after the cutoff
+    const DAY = 24 * 3600 * 1000;
+    const deliveryDate = new Date(dayStart.getTime() + (isAfterCutoff ? 2 : 1) * DAY - 1);
 
     // Customer's own delivery code first; the area's code is the old fallback.
     const deliveryCodeId = user.deliveryCode?.id || user.area?.deliveryCode?.id || null;
@@ -162,7 +152,8 @@ export async function POST(req: Request) {
           customerAddress: user.address,
           customerPhone: user.phone,
           deliveryDate,
-          totalAmount: calculatedTotal,
+          // payable: whole taka (no offer yet; it is decided when the order is processed)
+          totalAmount: toTaka(roundTakaPaisa(toPaisa(calculatedTotal))),
           originalTotal: calculatedTotal,
           userId: session.user.id,
           deliveryCodeId,

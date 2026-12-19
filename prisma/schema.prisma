@@ -273,6 +273,16 @@ model Order {
   deliveredAt      DateTime?
   /// personal offers (CustomerOffer ids) used on this order
   personalOfferIds String[] @default([])
+  /// why it was cancelled or changed, shown to the customer (e.g. "Duplicate order")
+  statusNote       String?
+  /// the admin looked at a possible duplicate with this order and kept it
+  duplicateReviewed Boolean  @default(false)
+  /// the admin approved dispatching it although it is below the minimum delivery amount
+  smallOrderApproved Boolean @default(false)
+  /// merged orders: when the last of them was placed (printed as "Order date"; empty = orderDate)
+  lastOrderedAt    DateTime?
+  /// when it was dispatched (status became SHIPPED; set by a database trigger, printed as "Delivery date")
+  shippedAt        DateTime?
   notifications    Notification[]
 }
 
@@ -698,6 +708,8 @@ model AppSettings {
   id                  String   @id @default("default")
   /// Order offer: given when (ordered − customer returns) is ABOVE this amount
   orderOfferMin       Float    @default(4000)
+  /// orders whose payable is below this are not dispatched without the admin's OK
+  minDeliveryAmount   Float    @default(500)
   orderOfferPercent   Float    @default(1)
   /// Monthly offer: last month's delivered total ≥ monthlyOfferMin → monthlyOfferPercent on this month's first order
   monthlyOfferEnabled Boolean  @default(false)
@@ -717,9 +729,11 @@ model AppSettings {
   tierSilverMinDays   Int      @default(4)
   /// Printed invoice header and the link in its barcode
   invoiceCompany      String   @default("Medixo")
-  invoiceAddress      String   @default("")
-  invoicePhone        String   @default("")
-  invoiceEmail        String   @default("")
+  invoiceAddress      String   @default("747, East Jurain, Dhaka 1204")
+  invoicePhone        String   @default("019953222033")
+  invoiceEmail        String   @default("office.medixo@gmail.com")
+  /// printed on the invoice under the address
+  invoiceWebsite      String   @default("https://medixo.vercel.app")
   /// customer website; the barcode opens <this>/orders/<invoice no>
   customerSiteUrl     String   @default("http://localhost:3000")
   updatedAt           DateTime @updatedAt

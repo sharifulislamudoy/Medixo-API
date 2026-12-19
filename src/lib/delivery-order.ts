@@ -86,7 +86,7 @@ export function applyChanges(order: Loaded["order"], changes: LineChange[]) {
 export async function saveDeliveryChange(
   loaded: Loaded,
   afterLines: Loaded["order"]["items"],
-  next: { status?: OrderStatus; collect?: number | "ORDER_TOTAL" },
+  next: { status?: OrderStatus; collect?: number | "ORDER_TOTAL"; paymentNote?: string },
   note: string,
 ) {
   const { order, deliveryCodeId, riderId } = loaded;
@@ -127,9 +127,8 @@ export async function saveDeliveryChange(
     await lockCustomer(tx, order.userId);
     const collect = next.collect === "ORDER_TOTAL" ? invoice.total : Number(next.collect ?? 0);
     if (!Number.isFinite(collect) || collect < 0) throw new HttpError(400, "Collected amount must be 0 or more");
-    // At the door the delivery man takes money for THIS order only. Old dues are received by the office.
-    if (toPaisa(collect) > toPaisa(next.status === "RETURNED" ? 0 : invoice.total))
-      throw new HttpError(400, `Only this order's amount (৳${invoice.total.toFixed(2)}) can be taken at delivery. Old dues are received by the office.`);
+    // At the door the delivery man may also take the shop's old due. recordPayment (maxDue) refuses more than
+    // the shop owes in all; the money pays this order first, then the oldest due.
     if (toPaisa(collect) > 0)
       await recordPayment(tx, {
         userId: order.userId,
@@ -137,7 +136,7 @@ export async function saveDeliveryChange(
         method: "CASH",
         orderId: order.id,
         collectedById: riderId,
-        note: "Collected at delivery",
+        note: next.paymentNote ?? "Collected at delivery",
         maxDue: true,
       });
     else await syncPaymentStatus(tx, order.userId);

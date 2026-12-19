@@ -79,6 +79,7 @@ export const routeControllers = [
   endpoint("POST", "admin/marquee", "ADMIN", handler13.POST),
   endpoint("GET", "admin/orders", "ADMIN", handler14.GET),
   endpoint("POST", "admin/process-orders-by-time", "ADMIN", handler15.POST),
+  endpoint("POST", "admin/process-orders-by-time/review", "ADMIN", handler15.REVIEW),
   endpoint("POST", "admin/procurement/bulk", "ADMIN", handler16.POST),
   endpoint("GET", "admin/procurement", "ADMIN", handler17.GET),
   endpoint("POST", "admin/procurement", "ADMIN", handler17.POST),

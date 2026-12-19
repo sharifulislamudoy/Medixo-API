@@ -1,0 +1,62 @@
+// src/checkout/checkout.controller.ts — what the shop will pay, shown on the checkout page before ordering
+//   POST me/checkout/preview {items:[{id, quantity}]}
+// Uses the same offer rules as processing (decideOffers) and the same invoice maths (calcInvoicePaisa),
+// so the numbers match the invoice. Only this bag is counted: other orders of today are added together
+// when we process them, which can only keep or raise the discount.
+import { BadRequestException, Body, Controller, ForbiddenException, Post, Req } from "@nestjs/common";
+import type { Request } from "express";
+import { prisma } from "../lib/prisma";
+import { authenticate } from "../transport";
+import { calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../lib/invoice";
+import { decideOffers, getAppSettings } from "../lib/offers";
+
+@Controller("me/checkout")
+export class CheckoutController {
+  @Post("preview")
+  async preview(@Req() req: Request, @Body() b: { items?: unknown }) {
+    const u = await authenticate(req);
+    if (u.role !== "SHOP_OWNER") throw new ForbiddenException();
+    const raw = Array.isArray(b?.items) ? b.items : [];
+    const items = raw
+      .filter((i): i is { id: string; quantity: number } => !!i && typeof i.id === "string" && Number.isSafeInteger(i.quantity) && i.quantity > 0)
+      .slice(0, 500);
+    if (!items.length) throw new BadRequestException("The bag is empty.");
+    const products = await prisma.product.findMany({ where: { id: { in: items.map((i) => i.id) } }, select: { id: true, sellPrice: true, status: true } });
+    const byId = new Map(products.map((p) => [p.id, p]));
+    const lines = items
+      .filter((i) => byId.get(i.id)?.status)
+      .map((i) => ({
+        productId: i.id,
+        quantity: i.quantity,
+        price: cleanMoney(byId.get(i.id)!.sellPrice),
+        shortQuantity: 0,
+        missingQuantity: 0,
+        returnedQuantity: 0,
+        faultReturnQuantity: 0,
+        extraDiscountPercent: 0,
+      }));
+    const settings = await getAppSettings(prisma);
+    const d = await decideOffers(prisma, { userId: u.id, orderDate: new Date(), items: lines }, settings);
+    for (const l of lines) l.extraDiscountPercent = d.extraFor.get(l.productId)?.percent ?? 0;
+    const inv = calcInvoicePaisa(lines, { offerPercent: d.offerPercent, offerMinAmount: d.offerMinAmount, bonusPercent: d.bonusPercent });
+    // the next order offer this bag could reach (to nudge: "add ৳X more for 1%")
+    const gross = inv.gross;
+    const nextOffer =
+      settings.orderOfferPercent > d.offerPercent && gross <= toPaisa(settings.orderOfferMin)
+        ? { percent: settings.orderOfferPercent, addMore: toTaka(toPaisa(settings.orderOfferMin) - gross + 1) }
+        : null;
+    return {
+      subtotal: toTaka(inv.gross),
+      // order offer: from Settings, or a better personal one for this shop
+      orderOffer: inv.offerDiscount > 0 ? { percent: d.offerPercent, amount: toTaka(inv.offerDiscount), personal: !!d.orderOffer } : null,
+      monthlyOffer: inv.bonusDiscount > 0 ? { percent: d.bonusPercent, amount: toTaka(inv.bonusDiscount) } : null,
+      // personal product offers (extra % on some products)
+      extraDiscount: inv.extraDiscount > 0 ? toTaka(inv.extraDiscount) : 0,
+      discount: toTaka(inv.discount),
+      afterDiscount: toTaka(inv.beforeRound),
+      round: toTaka(inv.round),
+      total: toTaka(inv.total),
+      nextOffer,
+    };
+  }
+}

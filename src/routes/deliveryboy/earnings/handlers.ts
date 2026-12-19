@@ -1,4 +1,5 @@
 import { getServerSession } from '../../../lib/context';
+import { dhakaMonthKey, dhakaMonthRange } from "../../../lib/dhaka-time";
 import { prisma } from "../../../lib/prisma";
 
 export async function GET(req: Request) {
@@ -9,14 +10,12 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   let month = searchParams.get("month");
-  if (!month) {
-    const now = new Date();
-    month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  }
-
-  const [year, monthNum] = month.split("-").map(Number);
-  const startDate = new Date(year, monthNum - 1, 1);
-  const endDate = new Date(year, monthNum, 0, 23, 59, 59, 999);
+  // months are Dhaka calendar months (the server may run in UTC, e.g. on Vercel)
+  if (!month) month = dhakaMonthKey(new Date());
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return Response.json({ error: "Month must look like 2026-12" }, { status: 400 });
+  const range = dhakaMonthRange(month);
+  const startDate = range.start;
+  const endDate = new Date(range.end.getTime() - 1);
 
   const boy = await prisma.user.findUnique({
     where: { id: session.user.id },

@@ -17,6 +17,8 @@ export async function GET() {
       orderDate: true,
       totalAmount: true,
       status: true,
+      // why it was cancelled or changed (e.g. "Duplicate order")
+      statusNote: true,
     },
   });
 

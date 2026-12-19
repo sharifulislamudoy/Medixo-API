@@ -155,13 +155,19 @@ export class RiderController {
         const totalDue = toTaka(Math.max(0, toPaisa(previousDue) + toPaisa(thisOrder) - toPaisa(already._sum.amount ?? 0)));
         const collected = Number(b?.collected ?? 0);
         if (!Number.isFinite(collected) || collected < 0) throw new BadRequestException("Collected must be 0 or more.");
-        if (toPaisa(collected) > toPaisa(orderDue))
-          throw new BadRequestException(`Only this order's ৳${orderDue.toFixed(2)} can be taken. Old dues are received by the office.`);
+        // At the door the delivery man may take this order's money AND the shop's old due (not more than the shop owes).
+        if (toPaisa(collected) > toPaisa(totalDue))
+          throw new BadRequestException(`The shop owes ৳${totalDue.toFixed(2)} in all (this order + old due). You cannot take more.`);
+        // this order is paid first, the rest clears the oldest due (same rule as everywhere: lib/payments.ts)
+        const forOrder = toTaka(Math.min(toPaisa(collected), toPaisa(orderDue)));
+        const forOldDue = toTaka(toPaisa(collected) - toPaisa(forOrder));
         const dueAfter = toTaka(toPaisa(totalDue) - toPaisa(collected));
-        const orderDueAfter = toTaka(toPaisa(orderDue) - toPaisa(collected));
+        const orderDueAfter = toTaka(toPaisa(orderDue) - toPaisa(forOrder));
+        const previousDueAfter = toTaka(Math.max(0, toPaisa(previousDue) - toPaisa(forOldDue)));
         const summary = {
           status, before: calcInvoice(loaded.order.items, termsOf(loaded.order)), invoice,
-          previousDue: toTaka(Math.max(0, toPaisa(previousDue))), orderDue, totalDue, collected, orderDueAfter, dueAfter,
+          previousDue: toTaka(Math.max(0, toPaisa(previousDue))), orderDue, totalDue, collected,
+          forOrder, forOldDue, orderDueAfter, previousDueAfter, dueAfter,
         };
         if (b?.preview) return summary;
         const note = [
@@ -169,7 +175,19 @@ export class RiderController {
           changes.some((c) => c.returnedQuantity) && "customer return",
           changes.some((c) => c.faultReturnQuantity) && "return (our fault)",
         ].filter(Boolean);
-        await saveDeliveryChange(loaded, after, { status, collect: collected }, allBack ? "Whole order returned" : note.length ? `Delivered (${note.join(", ")})` : "Delivered");
+        await saveDeliveryChange(
+          loaded,
+          after,
+          {
+            status,
+            collect: collected,
+            paymentNote:
+              forOldDue > 0
+                ? `Collected at delivery: ৳${forOrder.toFixed(2)} for #${loaded.order.invoiceNo} + ৳${forOldDue.toFixed(2)} old due`
+                : undefined,
+          },
+          allBack ? "Whole order returned" : note.length ? `Delivered (${note.join(", ")})` : "Delivered",
+        );
         return summary;
       } catch (e) {
         nest(e);
@@ -177,7 +195,7 @@ export class RiderController {
     });
   }
 
-  /** Shops on my route that still owe money (to see only: the office receives old dues) */
+  /** Shops on my route that still owe money (old dues can also be taken at the next delivery) */
   @Get("rider/dues")
   async dues(@Req() req: Request) {
     const me = await rider(req);

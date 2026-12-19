@@ -11,6 +11,7 @@ import { authenticate } from "../transport";
 import { toPaisa, toTaka } from "../lib/invoice";
 import { customerAccount, dueByCustomer, paidPerOrder } from "../lib/payments";
 import { dhakaDayStart } from "../lib/dhaka-time";
+import { customerLedger } from "../lib/ledger";
 
 async function admin(req: Request) {
   const u = await authenticate(req);
@@ -47,6 +48,23 @@ export class DuesController {
     if (u.role !== "SHOP_OWNER") throw new ForbiddenException();
     const [account, orders] = await Promise.all([customerAccount(prisma, u.id), unpaidOrders(u.id)]);
     return { due: Math.max(0, account.due), advance: Math.max(0, -account.due), orders };
+  }
+
+  /** Customer: my full money statement (every invoice and payment, running balance) */
+  @Get("me/dues/ledger")
+  async myLedger(@Req() req: Request) {
+    const u = await authenticate(req);
+    if (u.role !== "SHOP_OWNER") throw new ForbiddenException();
+    return customerLedger(prisma, u.id);
+  }
+
+  /** Admin: one shop's full money statement */
+  @Get("admin/dues/:userId/ledger")
+  async ledger(@Req() req: Request, @Param("userId") userId: string) {
+    await admin(req);
+    const u = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (!u || u.role !== "SHOP_OWNER") throw new NotFoundException("Customer not found.");
+    return customerLedger(prisma, userId);
   }
 
   @Get("admin/dues")

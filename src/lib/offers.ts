@@ -12,6 +12,7 @@ type Db = Prisma.TransactionClient | typeof import("./prisma").prisma;
 
 export type AppSettingsValue = {
   orderOfferMin: number;
+  minDeliveryAmount: number;
   orderOfferPercent: number;
   monthlyOfferEnabled: boolean;
   monthlyOfferMin: number;
@@ -26,11 +27,13 @@ export type AppSettingsValue = {
   invoiceAddress: string;
   invoicePhone: string;
   invoiceEmail: string;
+  invoiceWebsite: string;
   customerSiteUrl: string;
 };
 
 export const DEFAULT_SETTINGS: AppSettingsValue = {
   orderOfferMin: 4000,
+  minDeliveryAmount: 500,
   orderOfferPercent: 1,
   monthlyOfferEnabled: false,
   monthlyOfferMin: 100000,
@@ -42,9 +45,10 @@ export const DEFAULT_SETTINGS: AppSettingsValue = {
   tierGoldNearPercent: 80,
   tierSilverMinDays: 4,
   invoiceCompany: "Medixo",
-  invoiceAddress: "",
-  invoicePhone: "",
-  invoiceEmail: "",
+  invoiceAddress: "747, East Jurain, Dhaka 1204",
+  invoicePhone: "019953222033",
+  invoiceEmail: "office.medixo@gmail.com",
+  invoiceWebsite: "https://medixo.vercel.app",
   customerSiteUrl: "http://localhost:3000",
 };
 
@@ -73,6 +77,8 @@ export function readSettings(b: Record<string, unknown>): AppSettingsValue {
   if (!Number.isInteger(days) || days < 3 || days > 365) throw new SettingsError("Inactive after: enter 3 to 365 days.");
   return {
     orderOfferMin: money("orderOfferMin", 10_000_000),
+    // (older screens do not send it: keep 500)
+    minDeliveryAmount: b?.minDeliveryAmount === undefined ? DEFAULT_SETTINGS.minDeliveryAmount : money("minDeliveryAmount", 1_000_000),
     orderOfferPercent: pct("orderOfferPercent"),
     monthlyOfferEnabled: b?.monthlyOfferEnabled === true,
     monthlyOfferMin: money("monthlyOfferMin", 100_000_000),
@@ -103,7 +109,16 @@ function invoiceSettings(b: Record<string, unknown>) {
     ok = ["http:", "https:"].includes(new URL(site).protocol);
   } catch {}
   if (!ok) throw new SettingsError("Customer website must start with http:// or https:// (e.g. https://medixo.com.bd).");
-  return { invoiceCompany: company, invoiceAddress: text("invoiceAddress", 200), invoicePhone: text("invoicePhone", 60), invoiceEmail: text("invoiceEmail", 100), customerSiteUrl: site };
+  const email = text("invoiceEmail", 100);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new SettingsError("Invoice email looks wrong (e.g. office.medixo@gmail.com).");
+  return {
+    invoiceCompany: company,
+    invoiceAddress: text("invoiceAddress", 200),
+    invoicePhone: text("invoicePhone", 60),
+    invoiceEmail: email,
+    invoiceWebsite: text("invoiceWebsite", 120).replace(/\/+$/, ""),
+    customerSiteUrl: site,
+  };
 }
 
 /** Tier rules; a value not sent keeps the default (older admin screens do not send them) */
@@ -130,24 +145,17 @@ export async function deliveredInMonth(db: Db, userId: string, monthKey: string)
   return r._sum.totalAmount ?? 0;
 }
 
-/**
- * Decides an order's offer when it is processed (and again if processing runs again before delivery).
- *   order offer    settings (e.g. above ৳4000 → 1%), or a better personal ORDER offer of this shop
- *   monthly offer  settings (once a month)
- *   product offers personal PRODUCT offers → extra % on those lines
- * Personal offers count when the order was PLACED inside the offer's window.
- * Returns the terms written on the order.
- */
-export async function applyProcessingOffer(
-  tx: Prisma.TransactionClient,
+/** Which offers an order gets (order offer, monthly offer, personal offers). Reads only, writes nothing:
+ *  used when an order is processed AND for the checkout preview, so both always agree. */
+export async function decideOffers(
+  db: Db,
   order: {
-    id: string;
+    id?: string;
     userId: string;
     orderDate: Date;
     personalOfferIds?: string[] | null;
-    /** merged orders: when each part was placed (default: orderDate) */
     placedAt?: Date[];
-    items: (Parameters<typeof calcInvoicePaisa>[0][number] & { id: string; productId: string })[];
+    items: (Parameters<typeof calcInvoicePaisa>[0][number] & { productId: string })[];
   },
   settings: AppSettingsValue,
 ) {
@@ -159,17 +167,17 @@ export async function applyProcessingOffer(
   if (settings.monthlyOfferEnabled && settings.monthlyOfferPercent > 0) {
     const { prevKey, start, end } = dhakaMonthRange(order.orderDate);
     // once a month: another (not cancelled) order of this month already has it → not this one
-    const taken = await tx.order.count({
+    const taken = await db.order.count({
       where: {
         userId: order.userId,
-        id: { not: order.id },
+        ...(order.id ? { id: { not: order.id } } : {}),
         bonusPercent: { gt: 0 },
         status: { not: "CANCELLED" },
         orderDate: { gte: start, lt: end },
       },
     });
     if (!taken) {
-      const last = await deliveredInMonth(tx, order.userId, prevKey);
+      const last = await deliveredInMonth(db, order.userId, prevKey);
       if (toPaisa(last) >= toPaisa(settings.monthlyOfferMin)) bonusPercent = settings.monthlyOfferPercent;
     }
   }
@@ -180,7 +188,7 @@ export async function applyProcessingOffer(
   const first = new Date(Math.min(...placed.map((d) => d.getTime())));
   const last = new Date(Math.max(...placed.map((d) => d.getTime())));
   const candidates = (
-    await tx.customerOffer.findMany({
+    await db.customerOffer.findMany({
       // an offer this order already had stays, even if it was cancelled later (the shop was promised it)
       where: { userId: order.userId, OR: [{ cancelledAt: null }, { id: { in: had } }], startsAt: { lte: last }, endsAt: { gt: first } },
       orderBy: { createdAt: "asc" },
@@ -208,10 +216,39 @@ export async function applyProcessingOffer(
     for (const pid of o.productIds) if ((extraFor.get(pid)?.percent ?? 0) < o.percent) extraFor.set(pid, { percent: o.percent, id: o.id });
   for (const line of order.items) {
     const e = extraFor.get(line.productId);
-    const next = e?.percent ?? 0;
     if (e && !used.includes(e.id)) used.push(e.id);
+  }
+  return { offerPercent, offerMinAmount, bonusPercent, extraFor, used, orderOffer: orderOffer && used.includes(orderOffer.id) ? orderOffer : null };
+}
+
+/**
+ * Decides an order's offer when it is processed (and again if processing runs again before delivery).
+ *   order offer    settings (e.g. above ৳4000 → 1%), or a better personal ORDER offer of this shop
+ *   monthly offer  settings (once a month)
+ *   product offers personal PRODUCT offers → extra % on those lines
+ * Personal offers count when the order was PLACED inside the offer's window.
+ * Returns the terms written on the order.
+ */
+export async function applyProcessingOffer(
+  tx: Prisma.TransactionClient,
+  order: {
+    id: string;
+    userId: string;
+    orderDate: Date;
+    personalOfferIds?: string[] | null;
+    /** merged orders: when each part was placed (default: orderDate) */
+    placedAt?: Date[];
+    items: (Parameters<typeof calcInvoicePaisa>[0][number] & { id: string; productId: string })[];
+  },
+  settings: AppSettingsValue,
+) {
+  const d = await decideOffers(tx, order, settings);
+  const { offerPercent, offerMinAmount, bonusPercent, used } = d;
+  for (const line of order.items) {
+    const next = d.extraFor.get(line.productId)?.percent ?? 0;
     if (line.extraDiscountPercent !== next) await tx.orderItem.update({ where: { id: line.id }, data: { extraDiscountPercent: next } });
   }
+  const had = order.personalOfferIds ?? [];
 
   // one-time offers: mark used; free the ones this order no longer uses
   const now = new Date();

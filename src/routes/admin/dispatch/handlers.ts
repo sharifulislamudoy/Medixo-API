@@ -1,12 +1,27 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from "../../../lib/prisma";
+import { syncOrderStock } from "../../../lib/invoice";
+import { getAppSettings } from "../../../lib/offers";
+import { findSmallOrders } from "../../../lib/order-checks";
 
-export async function POST() {
+/**
+ * POST admin/dispatch — PROCESSING → SHIPPED, to each delivery man by route.
+ *   {check: true}                        only lists the orders below the minimum delivery amount (Admin > Settings)
+ *   {shipSmall: [ids], cancelSmall: [ids]} dispatches: every ready order + the small ones the admin approved.
+ *                                         Small orders in neither list stay in PROCESSING (more may be added later).
+ */
+export async function POST(req: Request) {
   try {
     const session = await getServerSession();
     if (!session?.user || session.user.role !== "ADMIN") {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
+    const body = await req.json().catch(() => ({}));
+    const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+    const shipSmall = ids(body?.shipSmall);
+    const cancelSmall = ids(body?.cancelSmall);
+    const settings = await getAppSettings(prisma);
+    const min = settings.minDeliveryAmount;
 
     const result = await prisma.$transaction(async (tx) => {
       // 1) Processing orders saved without a delivery code get the customer's current code.
@@ -16,25 +31,47 @@ export async function POST() {
         WHERE o."userId" = u.id AND o.status = 'PROCESSING'
           AND o."deliveryCodeId" IS NULL AND u."deliveryCodeId" IS NOT NULL`;
 
-      // 2) Ship every processing order that now has a delivery code.
+      const small = await findSmallOrders(tx, min);
+      if (body?.check === true) return { check: true as const, small };
+      const smallIds = new Set(small.map((o) => o.id));
+
+      // 2) Small orders the admin cancelled (after calling the shop)
+      const cancelled: string[] = [];
+      for (const id of cancelSmall.filter((x) => smallIds.has(x))) {
+        const o = await tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
+        const note = `Below the minimum delivery amount (৳${min})`;
+        await tx.order.update({ where: { id }, data: { status: "CANCELLED", statusNote: note } });
+        await syncOrderStock(tx, o, { status: o.status, lines: o.items }, { status: "CANCELLED", lines: o.items }, `Cancelled: ${note}`);
+        cancelled.push(o.invoiceNo);
+      }
+      // 3) Small orders the admin approved: remembered, so they are not asked about again
+      const approve = shipSmall.filter((x) => smallIds.has(x) && !cancelSmall.includes(x));
+      if (approve.length) await tx.order.updateMany({ where: { id: { in: approve } }, data: { smallOrderApproved: true } });
+
+      // 4) Ship every ready order except the small ones still waiting
+      const held = small.filter((o) => !approve.includes(o.id) && !cancelSmall.includes(o.id));
       const shipped = await tx.order.updateMany({
-        where: { status: "PROCESSING", deliveryCodeId: { not: null } },
+        where: { status: "PROCESSING", deliveryCodeId: { not: null }, id: { notIn: held.map((o) => o.id) } },
         data: { status: "SHIPPED" },
       });
 
-      // 3) Orders that still cannot ship: the customer has no delivery code yet.
+      // 5) Orders that still cannot ship: the customer has no delivery code yet.
       const skipped = await tx.order.findMany({
         where: { status: "PROCESSING", deliveryCodeId: null },
         select: { invoiceNo: true, customerName: true, customerShopName: true, customerPhone: true },
         orderBy: { invoiceNo: "asc" },
       });
-      return { count: shipped.count, skipped };
+      return { check: false as const, count: shipped.count, skipped, held, cancelled };
     });
 
+    if (result.check) return Response.json({ minDeliveryAmount: min, small: result.small });
     return Response.json({
       message: "Orders dispatched",
       count: result.count,
       skipped: result.skipped,
+      held: result.held,
+      cancelled: result.cancelled,
+      minDeliveryAmount: min,
     });
   } catch (error) {
     console.error("Dispatch error:", error);

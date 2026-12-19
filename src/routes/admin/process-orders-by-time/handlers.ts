@@ -1,15 +1,9 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from '../../../lib/prisma';
 import { Prisma } from '@prisma/client';
-import {
-  MIN_ORDER_AMOUNT,
-  NO_OFFER,
-  calcInvoicePaisa,
-  recalcOrder,
-  syncOrderStock,
-  toPaisa,
-} from '../../../lib/invoice';
+import { recalcOrder, toPaisa } from '../../../lib/invoice';
 import { applyProcessingOffer, getAppSettings } from '../../../lib/offers';
+import { findDuplicateGroups, resolveDuplicates } from '../../../lib/order-checks';
 
 // Define return type for the transaction
 interface ProcessResult {
@@ -30,6 +24,13 @@ export async function POST(req: Request) {
     }
 
     const cutoffDate = new Date(cutoff);
+    if (Number.isNaN(cutoffDate.getTime())) return Response.json({ error: 'Cutoff time required' }, { status: 400 });
+
+    // Possible duplicate orders first: the admin confirms each shop (see /review) before anything moves
+    const review = await findDuplicateGroups(prisma, cutoffDate);
+    if (review.length) {
+      return Response.json({ error: 'Some shops may have ordered the same thing twice. Check them first.', review }, { status: 409 });
+    }
 
     // Increase transaction timeout to 30 seconds
     const result = await prisma.$transaction<ProcessResult>(
@@ -72,8 +73,9 @@ export async function POST(req: Request) {
         // 4. Merge orders per customer (by phone) and collect updated target order IDs
         const { mergedCount, updatedTargetIds, placedAt } = await mergeProcessingOrders(tx, processingOrders);
 
-        // 5. Apply cancellation (≤500) and discount (>4000) to all orders that are now in PROCESSING
-        //    and were affected by this run (i.e., their IDs are in updatedTargetIds or were originally pending)
+        // 5. Offers for every order this run touched. Small orders are NOT cancelled here any more:
+        //    a later order of the same shop may still join them; dispatch asks about orders below the
+        //    minimum delivery amount (Admin > Settings).
         const affectedOrderIds = [...new Set([...updatedTargetIds, ...pendingIds])];
         const ordersToProcess = await tx.order.findMany({
           where: {
@@ -84,22 +86,8 @@ export async function POST(req: Request) {
         });
 
         for (const order of ordersToProcess) {
-          // Ordered amount (all boxes x locked price), in paisa
-          const gross = calcInvoicePaisa(order.items, NO_OFFER).gross;
-          if (gross <= toPaisa(MIN_ORDER_AMOUNT)) {
-            // Too small: cancel and give its boxes back to stock
-            await tx.order.update({ where: { id: order.id }, data: { status: 'CANCELLED' } });
-            await syncOrderStock(
-              tx,
-              order,
-              { status: order.status, lines: order.items },
-              { status: 'CANCELLED', lines: order.items },
-              `Cancelled: order of ৳${MIN_ORDER_AMOUNT} or less`,
-            );
-          } else {
-            // Offer decided here (Admin > Settings); the amount is always recalculated from the lines
-            await applyProcessingOffer(tx, { ...order, placedAt: placedAt.get(order.id) }, settings);
-          }
+          // Offer decided here (Admin > Settings); the amount is always recalculated from the lines
+          await applyProcessingOffer(tx, { ...order, placedAt: placedAt.get(order.id) }, settings);
           await recalcOrder(tx, order.id);
         }
 
@@ -152,11 +140,12 @@ async function mergeProcessingOrders(
       continue;
     }
 
-    // Choose target order: highest totalAmount (tie → earliest createdAt)
+    // The merged invoice is the shop's LATEST order: its invoice number and time stay, the earlier
+    // orders are added into it (so the invoice tells when the last order came in).
+    const placed = (o: any) => new Date(o.lastOrderedAt ?? o.orderDate).getTime();
     const target = group.reduce((best, current) => {
-      if (current.totalAmount > best.totalAmount) return current;
-      if (current.totalAmount === best.totalAmount && current.createdAt < best.createdAt)
-        return current;
+      if (placed(current) > placed(best)) return current;
+      if (placed(current) === placed(best) && current.createdAt > best.createdAt) return current;
       return best;
     });
 
@@ -232,7 +221,14 @@ async function mergeProcessingOrders(
       placedAt.set(target.id, [target.orderDate, ...sources.map((o) => o.orderDate)]);
       // personal offers the merged orders already used stay with the target
       const offerIds = [...new Set([target, ...sources].flatMap((o) => o.personalOfferIds ?? []))];
-      if (offerIds.length) await tx.order.update({ where: { id: target.id }, data: { personalOfferIds: offerIds } });
+      // the invoice shows when the LAST of the merged orders was placed
+      const lastOrderedAt = new Date(Math.max(...[target, ...sources].map((o) => new Date(o.lastOrderedAt ?? o.orderDate).getTime())));
+      await tx.order.update({ where: { id: target.id }, data: { lastOrderedAt, ...(offerIds.length ? { personalOfferIds: offerIds } : {}) } });
+      // money already paid against a merged order now belongs to the merged invoice
+      await tx.payment.updateMany({ where: { orderId: { in: sourceIdsToDelete } }, data: { orderId: target.id } });
+      // notes shown to the customer (e.g. a duplicate product taken out) stay visible on the merged invoice
+      const notes = [target, ...sources].map((o) => o.statusNote).filter(Boolean);
+      if (notes.length) await tx.order.update({ where: { id: target.id }, data: { statusNote: [...new Set(notes)].join('; ') } });
       await tx.order.deleteMany({
         where: { id: { in: sourceIdsToDelete } },
       });
@@ -242,4 +238,20 @@ async function mergeProcessingOrders(
   }
 
   return { mergedCount, updatedTargetIds, placedAt };
+}
+
+/**
+ * POST admin/process-orders-by-time/review {cutoff, userId, action: "KEEP" | "REMOVE_DUPLICATES"}
+ * The admin's answer for one shop shown by the duplicate check. Returns the shops still left to check.
+ */
+export async function REVIEW(req: Request) {
+  const session = await getServerSession();
+  if (!session?.user || session.user.role !== 'ADMIN') return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  const { cutoff, userId, action } = await req.json().catch(() => ({}));
+  const cutoffDate = new Date(cutoff);
+  if (!cutoff || Number.isNaN(cutoffDate.getTime()) || typeof userId !== 'string' || !['KEEP', 'REMOVE_DUPLICATES'].includes(action))
+    return Response.json({ error: 'Choose a shop and an answer.' }, { status: 400 });
+  const result = await prisma.$transaction((tx) => resolveDuplicates(tx, userId, cutoffDate, action), { timeout: 30000 });
+  const review = await findDuplicateGroups(prisma, cutoffDate);
+  return Response.json({ ...result, review });
 }

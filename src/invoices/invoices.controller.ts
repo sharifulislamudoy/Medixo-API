@@ -20,6 +20,9 @@ const orderSelect = {
   invoiceNo: true,
   orderDate: true,
   deliveryDate: true,
+  lastOrderedAt: true,
+  shippedAt: true,
+  paymentStatus: true,
   status: true,
   userId: true,
   totalAmount: true,
@@ -82,7 +85,12 @@ async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; pho
     id: o.id,
     invoiceNo: o.invoiceNo,
     orderDate: o.orderDate,
+    // merged orders: the time the last one was placed
+    orderedAt: o.lastOrderedAt ?? o.orderDate,
+    // the day we dispatched it (empty until it is shipped)
+    dispatchedAt: o.shippedAt,
     status: o.status,
+    paymentStatus: o.paymentStatus,
     customer: {
       id: o.user.id,
       shop: o.customerShopName,
@@ -104,6 +112,9 @@ async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; pho
       bonusPercent: inv.bonusDiscount > 0 ? o.bonusPercent : 0,
       bonusDiscount: inv.bonusDiscount,
       special,
+      // whole taka: .50 and up goes up, below .50 goes down
+      beforeRound: inv.beforeRound,
+      round: inv.round,
       payable: inv.total,
     },
     // positive = owed before this order; negative = paid in advance
@@ -143,6 +154,7 @@ export class InvoicesController {
         address: settings.invoiceAddress,
         phone: settings.invoicePhone,
         email: settings.invoiceEmail,
+        website: settings.invoiceWebsite,
       },
       customerSiteUrl: settings.customerSiteUrl,
       printedAt: new Date(),
