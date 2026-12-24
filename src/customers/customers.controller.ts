@@ -6,6 +6,7 @@
 //             one shop: months, days, payments, orders             GET  admin/customers/:id
 //             record a payment (bank / cash at office), delete one POST admin/customers/:id/payments, DELETE admin/payments/:id
 import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Post, Put, Query, Req } from "@nestjs/common";
+import { phoneSearch } from "../lib/phone";
 import type { Request } from "express";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
@@ -201,7 +202,9 @@ export class CustomersController {
     if (q.tier) rows = rows.filter((r) => r.tier === q.tier);
     if (q.tierDown === "1") rows = rows.filter((r) => r.tierChange === "DOWN");
     const text = q.q?.trim().toLowerCase();
-    if (text) rows = rows.filter((r) => [r.name, r.shopName, r.phone, r.address].some((v) => v?.toLowerCase().includes(text)));
+    // a phone typed as +880…, with spaces, etc. still finds the shop
+    const ph = text ? phoneSearch(text) : null;
+    if (text) rows = rows.filter((r) => [r.name, r.shopName, r.phone, r.address].some((v) => v?.toLowerCase().includes(text)) || (!!ph && r.phone.includes(ph)));
     const key = (q.sort ?? "rangeTotal") as keyof (typeof rows)[number];
     const sign = q.dir === "asc" ? 1 : -1;
     rows.sort((a, b) => {

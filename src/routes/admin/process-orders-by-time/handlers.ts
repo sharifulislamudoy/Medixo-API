@@ -32,9 +32,25 @@ export async function POST(req: Request) {
       return Response.json({ error: 'Some shops may have ordered the same thing twice. Check them first.', review }, { status: 409 });
     }
 
-    // Increase transaction timeout to 30 seconds
-    const result = await prisma.$transaction<ProcessResult>(
-      async (tx) => {
+    const result = await prisma.$transaction((tx) => processPendingOrders(tx, cutoffDate), { timeout: 30000 });
+
+    return Response.json({
+      message: 'Orders processed, merged, and rules applied',
+      count: result.updatedCount,
+      merged: result.mergedCount,
+    });
+  } catch (error) {
+    console.error(error);
+    return Response.json({ error: 'Internal error' }, { status: 500 });
+  }
+}
+
+
+/**
+ * PENDING orders placed up to the cutoff → PROCESSING, merged per shop, offers decided once on the merged total.
+ * Used by Orders > Process and by Buying > Start buying / Add new orders (same rules everywhere).
+ */
+export async function processPendingOrders(tx: Prisma.TransactionClient, cutoffDate: Date): Promise<ProcessResult> {
         // 1. Find all PENDING orders placed before cutoff
         const pendingOrders = await tx.order.findMany({
           where: {
@@ -95,26 +111,13 @@ export async function POST(req: Request) {
           updatedCount: pendingIds.length,
           mergedCount,
         };
-      },
-      { timeout: 30000 } // 30 seconds
-    );
-
-    return Response.json({
-      message: 'Orders processed, merged, and rules applied',
-      count: result.updatedCount,
-      merged: result.mergedCount,
-    });
-  } catch (error) {
-    console.error(error);
-    return Response.json({ error: 'Internal error' }, { status: 500 });
-  }
-}
+      }
 
 /**
  * Optimised merge: uses a Map for fast item lookups, batches total amount updates,
  * and deletes source orders in bulk. Returns the IDs of target orders that were updated.
  */
-async function mergeProcessingOrders(
+export async function mergeProcessingOrders(
   tx: Prisma.TransactionClient,
   orders: any[]
 ): Promise<{ mergedCount: number; updatedTargetIds: string[]; placedAt: Map<string, Date[]> }> {

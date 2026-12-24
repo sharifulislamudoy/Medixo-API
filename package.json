@@ -12,6 +12,7 @@
     "seed:generics": "node --import tsx prisma/seed-generics.ts",
     "products:delete": "node --import tsx prisma/delete-products.ts",
     "media:sync": "node --import tsx prisma/sync-media.ts",
+    "offers:refresh": "node --import tsx prisma/refresh-open-offers.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {
@@ -26,8 +27,7 @@
     "groq-sdk": "1.1.1",
     "nodemailer": "^10.6.5",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2",
-    "socket.io": "^4.8.4"
+    "rxjs": "^7.8.2"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

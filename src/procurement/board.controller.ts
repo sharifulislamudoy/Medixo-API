@@ -13,12 +13,13 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import type { Request } from "express";
-import { randomBytes, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
-import { checkRate, needsByProduct, type RateWarning } from "../lib/procurement-math";
+import { needsByProduct } from "../lib/procurement-math";
 import { keptQty, toPaisa } from "../lib/invoice";
+import { LIVE_KEY, allocateItem, closeExpired, currentList } from "../lib/buying";
+import { buyingChanged } from "../lib/realtime";
 import {
   changeAccess,
   emailAddress,
@@ -39,10 +40,9 @@ async function admin(req: Request) {
   if ((await authenticate(req)).role !== "ADMIN")
     throw new ForbiddenException();
 }
-function open(board: { status: boolean; expiresAt: Date | null } | null) {
-  if (!board) throw new NotFoundException("Shortlist not found.");
-  if (!board.status || !board.expiresAt || board.expiresAt <= new Date())
-    throw new GoneException("This shortlist is closed.");
+/** The supplier link is fixed: /supplier → key "live". Old per-list links are retired. */
+function live(key: string) {
+  if (key !== LIVE_KEY) throw new GoneException("This link is no longer used. Open /supplier.");
 }
 function money(input: unknown) {
   const value = String(input);
@@ -54,14 +54,6 @@ function money(input: unknown) {
   if (rate.lte(0)) throw new BadRequestException("Rate must be positive.");
   return rate;
 }
-type InputLine = {
-  productId: string;
-  requiredQuantity: number;
-  costPrice: number;
-  mrp: number;
-  sellPrice: number;
-  unit: string;
-};
 @Controller()
 export class BoardController {
   @Post("admin/vendors/:id/bid-access")
@@ -77,114 +69,6 @@ export class BoardController {
     );
     return { ok: true };
   }
-  @Post("admin/procurement-boards")
-  async publish(
-    @Req() req: Request,
-    @Body()
-    body: {
-      orderIds: string[];
-      items: InputLine[];
-      expiresAt: string;
-      notes?: string;
-      requestId: string;
-      /** true after the admin saw the rate warnings and still wants to publish */
-      confirmWarnings?: boolean;
-    },
-  ) {
-    await admin(req);
-    const expiresAt = new Date(body.expiresAt);
-    if (!Number.isFinite(expiresAt.getTime()) || expiresAt <= new Date())
-      throw new BadRequestException("Choose a future closing time.");
-    if (
-      !Array.isArray(body.items) ||
-      !body.items.length ||
-      !Array.isArray(body.orderIds) ||
-      !body.orderIds.length ||
-      !body.orderIds.every((id) => typeof id === "string") ||
-      !/^[\da-f-]{36}$/i.test(body.requestId)
-    )
-      throw new BadRequestException("Select orders and products.");
-    const orderIds = [...new Set(body.orderIds)];
-    return prisma.$transaction(async (tx) => {
-      const id = "board-" + body.requestId;
-      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext(${id}))`;
-      const existing = await tx.procurement.findUnique({
-        where: { id },
-        select: boardFields,
-      });
-      if (existing) return existing;
-      const orders = await tx.order.findMany({
-        where: { id: { in: orderIds } },
-        include: { items: { include: { product: true } } },
-      });
-      if (orders.length !== orderIds.length)
-        throw new BadRequestException("Some selected orders no longer exist.");
-      // What these orders still need (not found / missing / returned boxes are not bought again)
-      const needs = needsByProduct(orders, (pid) =>
-        orders.flatMap((o) => o.items).find((l) => l.productId === pid)?.product.costPrice ?? null,
-      );
-      const products = new Map(orders.flatMap((o) => o.items.map((l) => [l.productId, l.product] as const)));
-      const seen = new Set<string>();
-      const warnings: RateWarning[] = [];
-      const items = body.items.map((line) => {
-        const product = products.get(line.productId);
-        const need = needs.get(line.productId);
-        if (
-          !product ||
-          !need ||
-          seen.has(line.productId) ||
-          !Number.isSafeInteger(line.requiredQuantity) ||
-          line.requiredQuantity < 1 ||
-          line.requiredQuantity > 2147483647 ||
-          !["box", "piece"].includes(line.unit) ||
-          ![line.mrp, line.sellPrice].every((n) => Number.isFinite(n) && n >= 0)
-        )
-          throw new BadRequestException("Invalid shortlist row.");
-        seen.add(line.productId);
-        const rate = money(line.costPrice);
-        warnings.push(
-          ...checkRate({
-            productId: line.productId,
-            name: product.name,
-            rate: rate.toNumber(),
-            mrp: line.mrp,
-            breakEvenPrice: need.breakEvenPrice,
-          }),
-        );
-        return {
-          productId: line.productId,
-          snapshotName: product.name,
-          snapshotSku: product.sku,
-          orderQuantity: need.orderQuantity,
-          requiredQuantity: line.requiredQuantity,
-          remaining: line.requiredQuantity,
-          unit: line.unit,
-          costPrice: rate.toNumber(),
-          currentRate: rate,
-          mrp: line.mrp,
-          sellPrice: line.sellPrice,
-          breakEvenPrice: need.breakEvenPrice,
-          expectedCost: need.expectedCost,
-          bidding: true,
-        };
-      });
-      // Opening rates above break-even, above MRP or below half of MRP need a second "yes"
-      if (warnings.length && body.confirmWarnings !== true)
-        throw new ConflictException({ message: "Check these opening rates before publishing.", warnings });
-      return tx.procurement.create({
-        data: {
-          id,
-          prNumber: "BID-" + randomUUID(),
-          publicKey: randomBytes(24).toString("hex"),
-          expiresAt,
-          sourceOrderIds: orderIds,
-          notes: body.notes,
-          items: { create: items },
-        },
-        select: boardFields,
-      });
-    });
-  }
   @Get("admin/procurement-boards/:id")
   async monitor(@Req() req: Request, @Param("id") id: string) {
     await admin(req);
@@ -192,6 +76,10 @@ export class BoardController {
       where: { id },
       select: {
         ...boardFields,
+        state: true,
+        opensAt: true,
+        closedAt: true,
+        createdAt: true,
         sourceOrderIds: true,
         items: {
           select: {
@@ -210,10 +98,12 @@ export class BoardController {
             expectedCost: true,
             product: { select: { image: true, stock: { select: { quantity: true } } } },
             offers: {
-              orderBy: { createdAt: "desc" },
+              orderBy: [{ rate: "asc" }, { createdAt: "asc" }],
               select: {
                 id: true,
                 vendorName: true,
+                allocated: true,
+                shortQuantity: true,
                 // exchangeId set = boxes sent back for exchange (negative) or their replacement
                 entries: { select: { quantity: true, exchangeId: true } },
                 exchanges: {
@@ -229,17 +119,6 @@ export class BoardController {
         },
       },
     });
-  }
-  @Post("admin/procurement-boards/:id/close")
-  async close(@Req() req: Request, @Param("id") id: string) {
-    await admin(req);
-    const result = await prisma.procurement.updateMany({
-      where: { id, publicKey: { not: null } },
-      data: { status: false },
-    });
-    if (!result.count)
-      throw new NotFoundException("Published board not found.");
-    return { ok: true };
   }
   /**
    * Session result for one procurement: for every product, what the customers kept and paid,
@@ -268,7 +147,7 @@ export class BoardController {
     });
     const orders = await prisma.order.findMany({
       where: { id: { in: board.sourceOrderIds } },
-      select: { status: true, offerPercent: true, offerMinAmount: true, bonusPercent: true, items: true },
+      select: { status: true, offerPercent: true, offerMinAmount: true, bonusPercent: true, personalPercent: true, personalMinAmount: true, items: true },
     });
     const needs = needsByProduct(orders, () => null);
     const rows = board.items.map((item) => {
@@ -327,140 +206,124 @@ export class BoardController {
       },
     };
   }
+  // ---- Supplier side: ONE fixed link (/supplier → key "live") showing whatever list is open now ----
   @Post("supplier/:key/send")
   async send(@Param("key") key: string, @Body() body: { email: string }) {
-    open(
-      await prisma.procurement.findUnique({
-        where: { publicKey: key },
-        select: boardFields,
-      }),
-    );
+    live(key);
     return sendCode(emailAddress(body.email));
   }
   @Post("supplier/:key/verify")
-  async verify(
-    @Param("key") key: string,
-    @Body() body: { email: string; code: string },
-  ) {
-    open(
-      await prisma.procurement.findUnique({
-        where: { publicKey: key },
-        select: boardFields,
-      }),
-    );
+  async verify(@Param("key") key: string, @Body() body: { email: string; code: string }) {
+    live(key);
     return verifyCode(emailAddress(body.email), body.code);
   }
   @Post("supplier/:key/logout")
   async logout(@Req() req: Request) {
-    await prisma.vendorSession.deleteMany({
-      where: { digest: sessionKey(req) },
-    });
+    await prisma.vendorSession.deleteMany({ where: { digest: sessionKey(req) } });
     return { ok: true };
   }
+  /** The open list with this supplier's own offers. Closed → { open: false } (the page says "buying closed"). */
   @Get("supplier/:key")
   async board(@Req() req: Request, @Param("key") key: string) {
-    const board = await prisma.procurement.findUnique({
-      where: { publicKey: key },
+    live(key);
+    const { vendor, vendorId } = await vendorSession(req);
+    const list = await currentList(prisma);
+    if (!list || list.state !== "OPEN") return { open: false, vendorName: vendor.name };
+    const items = await prisma.procurementItem.findMany({
+      where: { procurementId: list.id, requiredQuantity: { gt: 0 } },
       select: {
-        ...boardFields,
-        items: {
-          select: {
-            id: true,
-            snapshotName: true,
-            snapshotSku: true,
-            unit: true,
-            requiredQuantity: true,
-            remaining: true,
-            currentRate: true,
-            product: { select: { brand: { select: { name: true } } } },
-          },
-        },
+        id: true,
+        snapshotName: true,
+        snapshotSku: true,
+        unit: true,
+        requiredQuantity: true,
+        remaining: true,
+        currentRate: true,
+        product: { select: { brand: { select: { name: true } } } },
+        offers: { select: { vendorId: true, quantity: true, rate: true, allocated: true } },
       },
     });
-    open(board);
-    const { vendor } = await vendorSession(req);
     return {
+      open: true,
       vendorName: vendor.name,
-      // Company (brand) is sent so suppliers can filter the list
-      items: board!.items.map(({ product, ...item }) => ({ ...item, company: product?.brand?.name ?? null })),
-      expiresAt: board!.expiresAt,
+      expiresAt: list.expiresAt,
+      items: items.map(({ product, offers, currentRate, remaining, ...item }) => {
+        const mine = offers.find((o) => o.vendorId === vendorId);
+        const lowest = offers.length ? Math.min(...offers.map((o) => Number(o.rate))) : null;
+        return {
+          ...item,
+          company: product?.brand?.name ?? null,
+          maxRate: Number(currentRate),
+          lowestRate: lowest,
+          offers: offers.length,
+          covered: item.requiredQuantity - (remaining ?? item.requiredQuantity),
+          mine: mine ? { quantity: mine.quantity, rate: Number(mine.rate), allocated: mine.allocated } : null,
+        };
+      }),
     };
   }
+  /**
+   * "I can give N boxes at ৳R". One offer per supplier per product: sending again changes it,
+   * quantity 0 takes it back. The boxes are split cheapest rate first (see lib/buying.ts).
+   */
   @Post("supplier/:key/offer")
   async offer(
     @Req() req: Request,
     @Param("key") key: string,
-    @Body()
-    body: { itemId: string; quantity: number; rate: string; requestId: string },
+    @Body() body: { itemId: string; quantity: number; rate: string; requestId: string },
   ) {
+    live(key);
     const session = await vendorSession(req);
     const { quantity, itemId, requestId } = body;
-    const rate = money(body.rate);
-    if (
-      typeof itemId !== "string" ||
-      !Number.isSafeInteger(quantity) ||
-      quantity <= 0 ||
-      !/^[\da-f-]{36}$/i.test(requestId)
-    )
+    if (typeof itemId !== "string" || !Number.isSafeInteger(quantity) || quantity < 0 || !/^[\da-f-]{36}$/i.test(requestId))
       throw new BadRequestException("Invalid quantity or request.");
-    return prisma.$transaction(async (tx) => {
-      // Serialize offers and closing on the same board. Re-read price and balance under the lock.
-      await tx.$queryRaw`SELECT id FROM "Procurement" WHERE "publicKey"=${key} FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${session.vendorId} FOR SHARE`;
+    const rate = quantity === 0 ? null : money(body.rate);
+    const result = await prisma.$transaction(async (tx) => {
+      const item = await tx.procurementItem.findUnique({ where: { id: itemId } });
+      if (!item) throw new NotFoundException();
+      // offers, the end time and admin changes on one list wait for each other
+      await tx.$queryRaw`SELECT id FROM "Procurement" WHERE id=${item.procurementId} FOR UPDATE`;
       const active = await tx.vendorSession.findFirst({
-        where: {
-          digest: session.digest,
-          expiresAt: { gt: new Date() },
-          vendor: { bidEmail: { not: null } },
-        },
+        where: { digest: session.digest, expiresAt: { gt: new Date() }, vendor: { bidEmail: { not: null } } },
       });
       if (!active) throw new UnauthorizedException();
-      const board = await tx.procurement.findUnique({
-        where: { publicKey: key },
-        select: boardFields,
+      const mine = await tx.supplierOffer.findFirst({
+        where: { itemId, vendorId: session.vendorId },
+        include: { entries: { select: { id: true } } },
       });
-      const item = await tx.procurementItem.findFirst({
-        where: { id: itemId, procurement: { publicKey: key } },
-      });
-      if (!item) throw new NotFoundException();
-      const previous = await tx.supplierOffer.findUnique({
-        where: {
-          vendorId_requestId: { vendorId: session.vendorId, requestId },
-        },
-      });
-      if (previous) {
-        if (
-          previous.itemId !== itemId ||
-          previous.quantity !== quantity ||
-          !previous.rate.eq(rate)
-        )
-          throw new ConflictException("Request already used.");
-        return { receipt: previous.id };
+      // the same request sent twice (bad network) is answered once
+      if (mine && mine.requestId === requestId) return { receipt: mine.id, allocated: mine.allocated };
+      await closeExpired(tx);
+      const list = await tx.procurement.findUniqueOrThrow({ where: { id: item.procurementId }, select: { state: true } });
+      if (list.state !== "OPEN") throw new GoneException("Buying is closed now.");
+      if (rate && (!item.currentRate || rate.gt(item.currentRate)))
+        throw new ConflictException(`The most we pay for this is ৳${Number(item.currentRate).toFixed(2)}.`);
+      if (quantity > item.requiredQuantity)
+        throw new ConflictException(`We need only ${item.requiredQuantity} ${item.unit}.`);
+      if (mine?.entries.length) throw new ConflictException("Goods for this offer were already received: it can't be changed.");
+      let receipt: string | null = null;
+      if (quantity === 0) {
+        if (mine) await tx.supplierOffer.delete({ where: { id: mine.id } });
+      } else if (mine) {
+        const same = mine.rate.eq(rate!) && mine.quantity === quantity;
+        await tx.supplierOffer.update({
+          where: { id: mine.id },
+          // a changed offer joins the queue again at its new time (earlier offer wins on the same rate)
+          data: { quantity, rate: rate!, requestId, ...(same ? {} : { createdAt: new Date() }) },
+        });
+        receipt = mine.id;
+      } else {
+        const created = await tx.supplierOffer.create({
+          data: { itemId, requestId, quantity, rate: rate!, vendorId: session.vendorId, vendorName: session.vendor.name },
+        });
+        receipt = created.id;
       }
-      open(board);
-      if (
-        !item.currentRate ||
-        rate.gt(item.currentRate) ||
-        quantity > (item.remaining ?? 0)
-      )
-        throw new ConflictException(
-          "The rate or available quantity changed. Review the latest shortlist.",
-        );
-      await tx.procurementItem.update({
-        where: { id: itemId },
-        data: { remaining: { decrement: quantity }, currentRate: rate },
-      });
-      const offer = await tx.supplierOffer.create({
-        data: {
-          itemId,
-          requestId,
-          quantity,
-          rate,
-          vendorId: session.vendorId,
-          vendorName: session.vendor.name,
-        },
-      });
-      return { receipt: offer.id };
+      await allocateItem(tx, itemId);
+      const after = receipt ? await tx.supplierOffer.findUnique({ where: { id: receipt }, select: { allocated: true } }) : null;
+      return { receipt, allocated: after?.allocated ?? 0 };
     });
+    // every open page sees the new split (live updates)
+    await buyingChanged("offer");
+    return result;
   }
 }

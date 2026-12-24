@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "./lib/prisma";
 import { authenticate, digest, lifetime } from "./transport";
 import { clientOf, endLogins } from "./lib/login-events";
+import { normalizeBdPhone } from "./lib/phone";
 @Controller("auth")
 export class AuthController {
   @Post("login") @HttpCode(200)
@@ -12,7 +13,11 @@ export class AuthController {
     const {phone,password,role} = body;
     if (typeof phone !== "string" || typeof password !== "string" || !["ADMIN","SHOP_OWNER","DELIVERY_BOY"].includes(String(role))) throw new BadRequestException();
     const client = clientOf(req, body.deviceId);
-    const user = await prisma.user.findUnique({where:{phone}});
+    // "+880 1711-234567", "8801711234567" and "01711 234567" are all the same number
+    const normalized = normalizeBdPhone(phone);
+    const user =
+      (normalized ? await prisma.user.findUnique({where:{phone:normalized}}) : null) ??
+      await prisma.user.findUnique({where:{phone:phone.trim()}}); // an old account saved in another form
     const failed = async (failReason: string) =>
       prisma.loginEvent.create({data:{userId:user?.id ?? null,phone:phone.slice(0,30),role:String(role),success:false,failReason,...client}}).catch(() => {});
     if (!user || user.role !== role || !(await bcrypt.compare(password,user.password))) {

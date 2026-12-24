@@ -1,3 +1,4 @@
+import { addToAverageCost } from "../lib/avg-cost";
 import {
   BadRequestException,
   Body,
@@ -124,12 +125,9 @@ export class SupplierAccounts {
 
   @Get("supplier/:key/account")
   async own(@Req() req: Request, @Param("key") key: string) {
+    // Fixed supplier link: the statement is shown whether buying is open or closed
+    if (key !== "live") throw new NotFoundException();
     const session = await vendorSession(req);
-    const board = await prisma.procurement.findFirst({
-      where: { publicKey: key, status: true, expiresAt: { gt: new Date() } },
-      select: { id: true },
-    });
-    if (!board) throw new NotFoundException("Shortlist closed.");
     return account(session.vendorId);
   }
 
@@ -184,8 +182,9 @@ export class SupplierAccounts {
         where: { offerId: id, exchangeId: null },
         _sum: { quantity: true },
       });
-      if ((received._sum.quantity ?? 0) + b.quantity > offer.quantity)
-        throw new ConflictException("Received quantity exceeds the offer.");
+      // only the boxes this supplier won (cheapest first), minus boxes marked "not coming"
+      if ((received._sum.quantity ?? 0) + b.quantity > offer.allocated - offer.shortQuantity)
+        throw new ConflictException("Received quantity is more than this supplier was given.");
       const entry = await tx.supplierEntry.create({
         data: {
           id: requestId,
@@ -206,6 +205,8 @@ export class SupplierAccounts {
         reference: offer.item.procurement.prNumber,
         party: offer.vendorName,
       });
+      // moving average buying cost (fixed into each order line when it is delivered)
+      await addToAverageCost(tx, offer.item.productId, b.quantity, offer.rate.toNumber(), stock);
       // The product's reference cost moves 30% towards this buying rate (used for price alerts only)
       await updateReferenceCost(tx, offer.item.productId, offer.rate.toNumber());
       return { ...entry, stock };
@@ -336,6 +337,7 @@ export class SupplierAccounts {
         party: ex.offer.vendorName,
         note: "Replacement from supplier",
       });
+      await addToAverageCost(tx, ex.productId, b.quantity, ex.rate.toNumber(), stock);
       return { id: requestId, stock };
     });
   }

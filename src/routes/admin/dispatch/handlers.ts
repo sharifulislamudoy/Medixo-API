@@ -1,7 +1,7 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from "../../../lib/prisma";
 import { syncOrderStock } from "../../../lib/invoice";
-import { getAppSettings } from "../../../lib/offers";
+import { getAppSettings, releasePersonalOffers } from "../../../lib/offers";
 import { findSmallOrders } from "../../../lib/order-checks";
 
 /**
@@ -41,6 +41,7 @@ export async function POST(req: Request) {
         const o = await tx.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
         const note = `Below the minimum delivery amount (৳${min})`;
         await tx.order.update({ where: { id }, data: { status: "CANCELLED", statusNote: note } });
+        await releasePersonalOffers(tx, o);
         await syncOrderStock(tx, o, { status: o.status, lines: o.items }, { status: "CANCELLED", lines: o.items }, `Cancelled: ${note}`);
         cancelled.push(o.invoiceNo);
       }

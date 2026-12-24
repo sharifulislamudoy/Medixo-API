@@ -5,7 +5,7 @@
 //     gets the monthly % on the FIRST order processed this month (once per month)
 // The terms are copied onto the order, so changing a setting later never changes an old invoice.
 import type { Prisma } from "@prisma/client";
-import { calcInvoicePaisa, NO_OFFER, toPaisa } from "./invoice";
+import { calcInvoicePaisa, NO_OFFER, recalcOrder, toPaisa } from "./invoice";
 import { dhakaMonthRange } from "./dhaka-time";
 
 type Db = Prisma.TransactionClient | typeof import("./prisma").prisma;
@@ -160,8 +160,8 @@ export async function decideOffers(
   settings: AppSettingsValue,
 ) {
   const gross = calcInvoicePaisa(order.items, NO_OFFER).gross;
-  let offerPercent = settings.orderOfferPercent > 0 && gross > toPaisa(settings.orderOfferMin) ? settings.orderOfferPercent : 0;
-  let offerMinAmount: number = settings.orderOfferMin;
+  const offerPercent = settings.orderOfferPercent > 0 && gross > toPaisa(settings.orderOfferMin) ? settings.orderOfferPercent : 0;
+  const offerMinAmount: number = settings.orderOfferMin;
 
   let bonusPercent = 0;
   if (settings.monthlyOfferEnabled && settings.monthlyOfferPercent > 0) {
@@ -189,24 +189,30 @@ export async function decideOffers(
   const last = new Date(Math.max(...placed.map((d) => d.getTime())));
   const candidates = (
     await db.customerOffer.findMany({
-      // an offer this order already had stays, even if it was cancelled later (the shop was promised it)
-      where: { userId: order.userId, OR: [{ cancelledAt: null }, { id: { in: had } }], startsAt: { lte: last }, endsAt: { gt: first } },
+      // an offer this order already had stays, even if it was cancelled or ended later (the shop was promised it)
+      where: {
+        userId: order.userId,
+        OR: [{ id: { in: had } }, { cancelledAt: null, startsAt: { lte: last }, endsAt: { gt: first } }],
+      },
       orderBy: { createdAt: "asc" },
     })
   )
-    // placed inside the window (for a merged order: any of its parts)
-    .filter((o) => placed.some((d) => o.startsAt <= d && d < o.endsAt))
+    // placed inside the window (for a merged order: any of its parts), or already promised to this order
+    .filter((o) => had.includes(o.id) || placed.some((d) => o.startsAt <= d && d < o.endsAt))
     // a one-time offer used by ANOTHER order is gone
     .filter((o) => !o.oneTime || !o.usedAt || had.includes(o.id));
   const used: string[] = [];
 
-  // better order offer: the highest one whose minimum this order passes
+  // personal order offer: the highest one whose minimum this order passes. It is taken AFTER the
+  // order offer (both apply): billed − order offer − personal % of what is left → rounding → net.
   const orderOffer = candidates
     .filter((o) => o.kind === "ORDER" && gross > toPaisa(o.minAmount ?? 0))
     .sort((a, b) => b.percent - a.percent)[0];
-  if (orderOffer && orderOffer.percent > offerPercent) {
-    offerPercent = orderOffer.percent;
-    offerMinAmount = orderOffer.minAmount ?? 0;
+  let personalPercent = 0;
+  let personalMinAmount: number | null = null;
+  if (orderOffer) {
+    personalPercent = orderOffer.percent;
+    personalMinAmount = orderOffer.minAmount ?? null;
     used.push(orderOffer.id);
   }
 
@@ -218,12 +224,16 @@ export async function decideOffers(
     const e = extraFor.get(line.productId);
     if (e && !used.includes(e.id)) used.push(e.id);
   }
-  return { offerPercent, offerMinAmount, bonusPercent, extraFor, used, orderOffer: orderOffer && used.includes(orderOffer.id) ? orderOffer : null };
+  return {
+    offerPercent, offerMinAmount, bonusPercent, personalPercent, personalMinAmount,
+    extraFor, used, orderOffer: orderOffer && used.includes(orderOffer.id) ? orderOffer : null,
+  };
 }
 
 /**
  * Decides an order's offer when it is processed (and again if processing runs again before delivery).
- *   order offer    settings (e.g. above ৳4000 → 1%), or a better personal ORDER offer of this shop
+ *   order offer    settings (e.g. above ৳4000 → 1%)
+ *   personal order personal ORDER offer of this shop, taken after the order offer on what is left
  *   monthly offer  settings (once a month)
  *   product offers personal PRODUCT offers → extra % on those lines
  * Personal offers count when the order was PLACED inside the offer's window.
@@ -243,7 +253,7 @@ export async function applyProcessingOffer(
   settings: AppSettingsValue,
 ) {
   const d = await decideOffers(tx, order, settings);
-  const { offerPercent, offerMinAmount, bonusPercent, used } = d;
+  const { offerPercent, offerMinAmount, bonusPercent, personalPercent, personalMinAmount, used } = d;
   for (const line of order.items) {
     const next = d.extraFor.get(line.productId)?.percent ?? 0;
     if (line.extraDiscountPercent !== next) await tx.orderItem.update({ where: { id: line.id }, data: { extraDiscountPercent: next } });
@@ -256,7 +266,7 @@ export async function applyProcessingOffer(
   if (freed.length) await tx.customerOffer.updateMany({ where: { id: { in: freed }, oneTime: true }, data: { usedAt: null } });
   if (used.length) await tx.customerOffer.updateMany({ where: { id: { in: used }, oneTime: true, usedAt: null }, data: { usedAt: now } });
 
-  const terms = { offerPercent, offerMinAmount, bonusPercent };
+  const terms = { offerPercent, offerMinAmount, bonusPercent, personalPercent, personalMinAmount };
   await tx.order.update({ where: { id: order.id }, data: { ...terms, personalOfferIds: used } });
   return terms;
 }
@@ -267,4 +277,15 @@ export async function releasePersonalOffers(tx: Prisma.TransactionClient, order:
   if (!ids.length) return;
   await tx.customerOffer.updateMany({ where: { id: { in: ids }, oneTime: true }, data: { usedAt: null } });
   await tx.order.update({ where: { id: order.id }, data: { personalOfferIds: [] } });
+}
+
+/**
+ * Decides the offers of an order again from its current lines and saves the total.
+ * Used when an order is placed and whenever its lines change while it is PENDING, so the customer,
+ * the admin, the invoice and every report show the same payable amount from the first moment.
+ */
+export async function refreshOffers(tx: Prisma.TransactionClient, orderId: string, settings?: AppSettingsValue) {
+  const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: { items: true } });
+  await applyProcessingOffer(tx, order, settings ?? (await getAppSettings(tx)));
+  return recalcOrder(tx, orderId);
 }

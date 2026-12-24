@@ -1,3 +1,4 @@
+import { addToAverageCost } from "../../../lib/avg-cost";
 import { getServerSession } from '../../../lib/context';
 import { prisma } from "../../../lib/prisma";
 import { protectPrice, updateReferenceCost } from "../../../lib/pricing";
@@ -99,13 +100,14 @@ export async function POST(req: Request) {
           },
         });
 
-        await moveStock(tx, {
+        const balance = await moveStock(tx, {
           productId,
           change: quantity,
           type: "PURCHASE",
           reference: purchase.purchaseNo,
           party: supplierName,
         });
+        await addToAverageCost(tx, productId, quantity, costPrice, balance);
 
         if (updateProductDefaults === true) {
           await tx.product.update({

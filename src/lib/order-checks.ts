@@ -11,6 +11,7 @@
 //    (Admin > Settings, ৳500 to start) wait for the admin: ship anyway, keep for later, or cancel.
 import type { Prisma } from "@prisma/client";
 import { syncOrderStock, recalcOrder, toPaisa } from "./invoice";
+import { refreshOffers, releasePersonalOffers } from "./offers";
 
 type Tx = Prisma.TransactionClient;
 
@@ -148,6 +149,7 @@ export async function resolveDuplicates(tx: Tx, userId: string, cutoff: Date, ac
     const byId = new Map(full.map((o) => [o.id, o]));
     const cancel = async (o: (typeof full)[number], note: string) => {
       await tx.order.update({ where: { id: o.id }, data: { status: "CANCELLED", statusNote: note } });
+      await releasePersonalOffers(tx, o);
       await syncOrderStock(tx, o, { status: o.status, lines: o.items }, { status: "CANCELLED", lines: o.items }, `Cancelled: ${note}`);
       cancelled.push(o.invoiceNo);
     };
@@ -176,7 +178,8 @@ export async function resolveDuplicates(tx: Tx, userId: string, cutoff: Date, ac
         await tx.order.update({ where: { id: o.id }, data: { statusNote: note } });
         o.items = after;
         o.statusNote = note;
-        await recalcOrder(tx, o.id);
+        // still PENDING: offers follow the lines that are left
+        await refreshOffers(tx, o.id);
         if (!changed.includes(o.invoiceNo)) changed.push(o.invoiceNo);
       }
     }

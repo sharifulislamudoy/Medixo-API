@@ -1,3 +1,4 @@
+import { addToAverageCost } from "../../../../lib/avg-cost";
 import { protectPrice } from "../../../../lib/pricing";
 import { getServerSession } from '../../../../lib/context';
 import { prisma } from "../../../../lib/prisma";
@@ -63,6 +64,7 @@ export async function PUT(
 
       // Net change per product (new quantity - old quantity) is booked once in stock history
       const netChange = new Map<string, number>();
+      const priceOf = new Map<string, number>();
       for (const oldItem of existing.items) {
         netChange.set(oldItem.productId, (netChange.get(oldItem.productId) || 0) - oldItem.quantity);
       }
@@ -118,6 +120,7 @@ export async function PUT(
         });
 
         netChange.set(productId, (netChange.get(productId) || 0) + quantity);
+        priceOf.set(productId, costPrice);
 
         if (updateProductDefaults === true) {
           await tx.product.update({
@@ -136,7 +139,7 @@ export async function PUT(
       }
       const supplierName = (await tx.vendor.findUnique({ where: { id: updatedPurchase.supplierId }, select: { name: true } }))?.name ?? null;
       for (const [productId, change] of netChange) {
-        await moveStock(tx, {
+        const balance = await moveStock(tx, {
           productId,
           change,
           type: "PURCHASE_EDIT",
@@ -144,6 +147,9 @@ export async function PUT(
           party: supplierName,
           note: "Purchase edited",
         });
+        // more boxes than before: they join the moving average at this purchase's price
+        // (fewer boxes or a deleted purchase: boxes go out, the average stays)
+        if (change > 0) await addToAverageCost(tx, productId, change, priceOf.get(productId) ?? 0, balance);
       }
       return updatedPurchase;
     });

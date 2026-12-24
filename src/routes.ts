@@ -10,8 +10,6 @@ import * as handler12 from "./routes/admin/home-sections/handlers";
 import * as handler13 from "./routes/admin/marquee/handlers";
 import * as handler14 from "./routes/admin/orders/handlers";
 import * as handler15 from "./routes/admin/process-orders-by-time/handlers";
-import * as handler16 from "./routes/admin/procurement/bulk/handlers";
-import * as handler17 from "./routes/admin/procurement/handlers";
 import * as handler18 from "./routes/admin/products/handlers";
 import * as handler19 from "./routes/admin/products/search/handlers";
 import * as handler20 from "./routes/admin/promotion-modal/handlers";
@@ -47,8 +45,6 @@ import * as handler61 from "./routes/admin/home-sections/[id]/handlers";
 import * as handler62 from "./routes/admin/marquee/[id]/handlers";
 import * as handler63 from "./routes/admin/orders/[id]/returns/handlers";
 import * as handler64 from "./routes/admin/orders/[id]/handlers";
-import * as handler65 from "./routes/admin/procurement/[id]/assign/handlers";
-import * as handler66 from "./routes/admin/procurement/[id]/handlers";
 import * as handler67 from "./routes/admin/products/[id]/handlers";
 import * as handlerStockHistory from "./routes/admin/products/[id]/stock-history/handlers";
 import * as handler68 from "./routes/admin/promotion-modal/[id]/handlers";
@@ -80,9 +76,6 @@ export const routeControllers = [
   endpoint("GET", "admin/orders", "ADMIN", handler14.GET),
   endpoint("POST", "admin/process-orders-by-time", "ADMIN", handler15.POST),
   endpoint("POST", "admin/process-orders-by-time/review", "ADMIN", handler15.REVIEW),
-  endpoint("POST", "admin/procurement/bulk", "ADMIN", handler16.POST),
-  endpoint("GET", "admin/procurement", "ADMIN", handler17.GET),
-  endpoint("POST", "admin/procurement", "ADMIN", handler17.POST),
   endpoint("GET", "admin/products", "ADMIN", handler18.GET),
   endpoint("POST", "admin/products", "ADMIN", handler18.POST),
   endpoint("GET", "admin/products/search", "ADMIN", handler19.GET),
@@ -131,11 +124,6 @@ export const routeControllers = [
   endpoint("PUT", "admin/orders/:id", "ADMIN", handler64.PUT),
   endpoint("PATCH", "admin/orders/:id", "ADMIN", handler64.PATCH),
   endpoint("DELETE", "admin/orders/:id", "ADMIN", handler64.DELETE),
-  endpoint("GET", "admin/procurement/:id/assign", "ADMIN", handler65.GET),
-  endpoint("PUT", "admin/procurement/:id/assign", "ADMIN", handler65.PUT),
-  endpoint("GET", "admin/procurement/:id", "ADMIN", handler66.GET),
-  endpoint("PUT", "admin/procurement/:id", "ADMIN", handler66.PUT),
-  endpoint("DELETE", "admin/procurement/:id", "ADMIN", handler66.DELETE),
   endpoint("GET", "admin/products/:id/stock-history", "ADMIN", handlerStockHistory.GET),
   endpoint("PUT", "admin/products/:id", "ADMIN", handler67.PUT),
   endpoint("DELETE", "admin/products/:id", "ADMIN", handler67.DELETE),

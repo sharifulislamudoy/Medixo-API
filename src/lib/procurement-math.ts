@@ -13,7 +13,7 @@ type Line = {
   faultReturnQuantity: number;
   extraDiscountPercent: number;
 };
-type Order = { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number; status: string; items: Line[] };
+type Order = { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number; personalPercent: number; personalMinAmount: number | null; status: string; items: Line[] };
 
 export type ProductNeed = {
   /** boxes the customers still need (ordered - not found - missing - returned) */

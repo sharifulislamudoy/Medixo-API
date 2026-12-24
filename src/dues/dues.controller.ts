@@ -5,6 +5,7 @@
 //   GET me/dues                  customer: my unpaid orders
 // Money is received with POST admin/customers/:id/payments (see lib/receive-payment.ts).
 import { Controller, ForbiddenException, Get, NotFoundException, Param, Query, Req } from "@nestjs/common";
+import { phoneSearch } from "../lib/phone";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
@@ -71,6 +72,7 @@ export class DuesController {
   async list(@Req() req: Request, @Query("q") qIn?: string, @Query("code") code?: string) {
     await admin(req);
     const q = (qIn ?? "").trim().toLowerCase();
+    const qPhone = q ? phoneSearch(q) : null;
     const dues = await dueByCustomer(prisma);
     const owing = [...dues].filter(([, d]) => d > 0).map(([id]) => id);
 
@@ -97,7 +99,7 @@ export class DuesController {
     for (const u of users) {
       const route = routeOf.get(u.id) ?? null;
       if (code && route !== code) continue;
-      if (q && ![u.shopName, u.name, u.phone].some((x) => x?.toLowerCase().includes(q))) continue;
+      if (q && ![u.shopName, u.name, u.phone].some((x) => x?.toLowerCase().includes(q)) && !(qPhone && u.phone.includes(qPhone))) continue;
       const unpaid = await unpaidOrders(u.id);
       customers.push({
         id: u.id,

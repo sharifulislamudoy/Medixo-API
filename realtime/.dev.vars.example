@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `npm run dev` (local). Same values as the backend's .env
+REALTIME_SECRET=change-me-to-a-long-random-text-at-least-32-characters
+CRON_SECRET=change-me-to-another-long-random-text
+BACKEND_URL=http://127.0.0.1:4000

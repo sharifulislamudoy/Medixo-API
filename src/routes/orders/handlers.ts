@@ -4,6 +4,7 @@ import { getServerSession } from '../../lib/context';
 import { prisma } from '../../lib/prisma';
 import { moveStock, customerLabel } from "../../lib/stock";
 import { dhakaDayStart } from "../../lib/dhaka-time";
+import { refreshOffers } from "../../lib/offers";
 import { NO_OFFER, calcInvoicePaisa, cleanMoney, roundTakaPaisa, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
@@ -152,7 +153,7 @@ export async function POST(req: Request) {
           customerAddress: user.address,
           customerPhone: user.phone,
           deliveryDate,
-          // payable: whole taka (no offer yet; it is decided when the order is processed)
+          // payable before offers (whole taka); refreshOffers below sets the real total
           totalAmount: toTaka(roundTakaPaisa(toPaisa(calculatedTotal))),
           originalTotal: calculatedTotal,
           userId: session.user.id,
@@ -173,8 +174,11 @@ export async function POST(req: Request) {
         });
       }
 
-      return newOrder;
-    });
+      // offers are decided now (same rule as the checkout preview), so the saved total is what the
+      // customer saw: order offer → personal offer on what is left → rounding
+      await refreshOffers(tx, newOrder.id);
+      return tx.order.findUniqueOrThrow({ where: { id: newOrder.id } });
+    }, { timeout: 30000 });
 
     return Response.json(
       {

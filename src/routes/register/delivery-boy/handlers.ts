@@ -1,15 +1,16 @@
 import { prisma } from "../../../lib/prisma";
 import bcrypt from "bcryptjs";
+import { PHONE_ERROR, normalizeBdPhone } from "../../../lib/phone";
 import { passwordError } from "../../../lib/password";
 
 export async function POST(req: Request) {
   try {
-    const { name, email, phone, password, vehicle } = await req.json();
+    const { name, email, phone: rawPhone, password, vehicle } = await req.json();
 
     const pwError = passwordError(password);
     if (pwError) return Response.json({ error: pwError }, { status: 400 });
     // Basic validation
-    if (!name || !email || !phone || !password || !vehicle) {
+    if (!name || !email || !rawPhone || !password || !vehicle) {
       return Response.json(
         { error: "Missing required fields" },
         { status: 400 }
@@ -23,6 +24,10 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+
+    // one form for every number (01XXXXXXXXX), so login works however it is typed
+    const phone = normalizeBdPhone(rawPhone);
+    if (!phone) return Response.json({ error: PHONE_ERROR }, { status: 400 });
 
     // Check if user already exists
     const existingUser = await prisma.user.findFirst({

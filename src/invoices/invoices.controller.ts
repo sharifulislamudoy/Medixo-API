@@ -29,6 +29,8 @@ const orderSelect = {
   offerPercent: true,
   offerMinAmount: true,
   bonusPercent: true,
+  personalPercent: true,
+  personalMinAmount: true,
   customerName: true,
   customerShopName: true,
   customerPhone: true,
@@ -69,7 +71,8 @@ async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; pho
     .filter((l) => l.qty > 0)
     .sort((a, b) => a.name.localeCompare(b.name));
   const sum = (k: "value" | "discount" | "net") => toTaka(lines.reduce((s, l) => s + toPaisa(l[k]), 0));
-  const special = toTaka(toPaisa(inv.offerDiscount) + toPaisa(inv.bonusDiscount));
+  // order offer + personal order offer (taken after it, on what is left) + monthly offer
+  const special = toTaka(toPaisa(inv.offerDiscount) + toPaisa(inv.personalDiscount) + toPaisa(inv.bonusDiscount));
   // Previous due = what the shop owes apart from this order. For a delivered order, take what is still
   // unpaid on it away from the whole balance (its payments are in the balance too).
   let previousDue: number;
@@ -109,6 +112,10 @@ async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; pho
       subTotal: sum("net"),
       offerPercent: inv.offerDiscount > 0 ? o.offerPercent : 0,
       offerDiscount: inv.offerDiscount,
+      // personal order offer: personalPercent % of personalOn (= sale − order offer)
+      personalPercent: inv.personalDiscount > 0 ? o.personalPercent : 0,
+      personalDiscount: inv.personalDiscount,
+      personalOn: inv.afterOffer,
       bonusPercent: inv.bonusDiscount > 0 ? o.bonusPercent : 0,
       bonusDiscount: inv.bonusDiscount,
       special,

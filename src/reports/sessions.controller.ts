@@ -8,6 +8,7 @@ import type { Request } from "express";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { authenticate, lifetime } from "../transport";
+import { phoneSearch } from "../lib/phone";
 
 const ROLES = ["SHOP_OWNER", "DELIVERY_BOY", "ADMIN"];
 const DAY = 86_400_000;
@@ -38,7 +39,7 @@ export class SessionsReportController {
     const userWhere: Prisma.UserWhereInput = {
       ...(role ? { role: role as never } : {}),
       ...(search
-        ? { OR: [{ name: { contains: search, mode: "insensitive" } }, { shopName: { contains: search, mode: "insensitive" } }, { phone: { contains: search } }] }
+        ? { OR: [{ name: { contains: search, mode: "insensitive" } }, { shopName: { contains: search, mode: "insensitive" } }, { phone: { contains: phoneSearch(search) ?? search } }] }
         : {}),
     };
     const events = await prisma.loginEvent.findMany({

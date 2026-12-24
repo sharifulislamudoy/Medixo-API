@@ -3,9 +3,9 @@
 //   - two settings: minimum profit on cost, and the discount for new products
 //   - "Needs attention": products the system cannot fix alone, each with one clear action
 //   - one-click Fix (price → cost + minimum profit)
-//   - customer "cheaper elsewhere" reports, price history
+//   - price history
 // Prices are protected automatically when the cost goes up (see src/lib/pricing.ts).
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Post, Put, Query, Req } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Param, Post, Put, Query, Req } from "@nestjs/common";
 import type { Request } from "express";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
@@ -21,11 +21,8 @@ async function admin(req: Request) {
   return user.id;
 }
 
-const DAY = 24 * 3600 * 1000;
-/** customer reports are shown for this long (or until dismissed) */
-const REPORT_DAYS = 30;
 /** most urgent first */
-const ORDER: Record<string, number> = { BELOW_MIN: 0, COST_TOO_HIGH: 1, NO_PRICE: 2, CHEAPER_ELSEWHERE: 3 };
+const ORDER: Record<string, number> = { BELOW_MIN: 0, COST_TOO_HIGH: 1, NO_PRICE: 2 };
 
 @Controller()
 export class PricingController {
@@ -57,12 +54,11 @@ export class PricingController {
    *   BELOW_MIN         price under cost + minimum profit → Fix
    *   COST_TOO_HIGH     cost + minimum is above MRP → buy cheaper, or hide
    *   NO_PRICE          no sell price → set one (or Fix when the new-product discount is set)
-   *   CHEAPER_ELSEWHERE a customer saw it cheaper → check the price, or dismiss
    */
   @Get("admin/pricing/attention")
   async attention(@Req() req: Request, @Query() qs: CatalogFilter & { sort?: string; dir?: string; kind?: string }) {
     await admin(req);
-    const [settings, products, reports, noCost] = await Promise.all([
+    const [settings, products, noCost] = await Promise.all([
       getSettings(prisma),
       prisma.product.findMany({
         where: catalogWhere({ ...qs, price: undefined }),
@@ -72,30 +68,17 @@ export class PricingController {
           brand: { select: { id: true, name: true } }, generic: { select: { id: true, name: true } },
         },
       }),
-      prisma.marketPrice.findMany({
-        where: { source: "CUSTOMER", createdAt: { gte: new Date(Date.now() - REPORT_DAYS * DAY) } },
-        orderBy: { createdAt: "desc" },
-        select: { id: true, productId: true, price: true, seller: true, note: true, createdAt: true },
-      }),
       prisma.product.count({ where: { costPrice: { lte: 0 } } }),
     ]);
-    const byProduct = new Map<string, typeof reports>();
-    for (const r of reports) byProduct.set(r.productId, [...(byProduct.get(r.productId) ?? []), r]);
-
     type Item = {
       kind: string;
       product: (typeof products)[number];
       analysis: PriceAnalysis;
-      reports: typeof reports;
     };
     const out: Item[] = [];
     for (const p of products) {
       const a = analyse({ cost: p.costPrice, price: p.sellPrice, mrp: p.mrp }, settings);
-      const rep = byProduct.get(p.id) ?? [];
-      if (ATTENTION.includes(a.status)) out.push({ kind: a.status, product: p, analysis: a, reports: rep });
-      // a customer report is worth a look only while our price is still above what they saw
-      else if (rep.some((r) => toPaisa(r.price) < toPaisa(p.sellPrice)))
-        out.push({ kind: "CHEAPER_ELSEWHERE", product: p, analysis: a, reports: rep });
+      if (ATTENTION.includes(a.status)) out.push({ kind: a.status, product: p, analysis: a });
     }
     const counts = out.reduce<Record<string, number>>((c, x) => ((c[x.kind] = (c[x.kind] ?? 0) + 1), c), {});
     let list = qs.kind ? out.filter((x) => x.kind === qs.kind) : out;
@@ -162,25 +145,6 @@ export class PricingController {
     }
   }
 
-  /** "I checked it": removes a customer report from the list */
-  @Delete("admin/pricing/reports/:id")
-  async dismissReport(@Req() req: Request, @Param("id") id: string) {
-    await admin(req);
-    const r = await prisma.marketPrice.findUnique({ where: { id }, select: { source: true } });
-    if (!r || r.source !== "CUSTOMER") throw new NotFoundException("Report not found.");
-    await prisma.marketPrice.delete({ where: { id } });
-    return { ok: true };
-  }
-
-  /** Dismiss every report of one product */
-  @Delete("admin/pricing/reports")
-  async dismissReports(@Req() req: Request, @Query("productId") productId?: string) {
-    await admin(req);
-    if (!productId) throw new BadRequestException("Choose a product.");
-    const { count } = await prisma.marketPrice.deleteMany({ where: { productId, source: "CUSTOMER" } });
-    return { dismissed: count };
-  }
-
   @Get("admin/pricing/history")
   async history(@Req() req: Request, @Query("productId") productId?: string, @Query("reason") reason?: string) {
     await admin(req);
@@ -194,26 +158,5 @@ export class PricingController {
       take: 300,
       include: { product: { select: { name: true, sku: true } } },
     });
-  }
-
-  /** Customer: "cheaper elsewhere". Shown to the admin only; it never changes a price by itself. */
-  @Post("products/:id/market-price")
-  async customerReport(@Req() req: Request, @Param("id") productId: string, @Body() b: { price: number; seller?: string; note?: string }) {
-    const user = await authenticate(req);
-    if (user.role !== "SHOP_OWNER") throw new ForbiddenException();
-    const today = await prisma.marketPrice.count({
-      where: { productId, userId: user.id, createdAt: { gte: new Date(Date.now() - DAY) } },
-    });
-    if (today) throw new BadRequestException("You already reported this product today. Thank you!");
-    const product = await prisma.product.findUnique({ where: { id: productId }, select: { mrp: true } });
-    if (!product) throw new NotFoundException("Product not found.");
-    const price = Number(b?.price);
-    if (!Number.isFinite(price) || price <= 0 || (product.mrp > 0 && price > product.mrp))
-      throw new BadRequestException("Price must be above 0 and not above MRP.");
-    const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 200) : null);
-    const saved = await prisma.marketPrice.create({
-      data: { productId, price: cleanMoney(price), source: "CUSTOMER", seller: text(b.seller), note: text(b.note), userId: user.id },
-    });
-    return { id: saved.id };
   }
 }

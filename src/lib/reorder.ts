@@ -197,7 +197,7 @@ export async function sendReorderReminders(now = new Date(), opts: { force?: boo
       data: { userId, type: "REORDER_REMINDER", title: "Time to reorder", body: reminderText(due.map((d) => d.name)) },
     });
     const payload: NotificationView = { id: n.id, type: n.type, title: n.title, body: n.body, orderId: null, invoiceNo: null, rating: null, read: false, createdAt: n.createdAt };
-    emitToUser(userId, "notification", payload);
+    await emitToUser(userId, "notification", payload);
     sent++;
   }
   return sent;

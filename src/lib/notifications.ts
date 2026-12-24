@@ -56,7 +56,7 @@ export async function notifyOrderDelivered(orderId: string) {
       read: false,
       createdAt: n.createdAt,
     };
-    emitToUser(order.userId, "notification", view);
+    await emitToUser(order.userId, "notification", view);
   } catch (e) {
     console.error("notifyOrderDelivered failed", orderId, e);
   }

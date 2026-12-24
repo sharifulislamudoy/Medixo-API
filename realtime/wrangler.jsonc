@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "medixo-realtime",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "Hub" }]
+  },
+  // SQLite-backed Durable Objects: available on the Workers Free plan
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  // Daily job at 04:30 UTC = 10:30 am Dhaka (reorder reminders etc.)
+  "triggers": { "crons": ["30 4 * * *"] },
+  "vars": {
+    // Your backend on Vercel (no trailing slash)
+    "BACKEND_URL": "https://YOUR-BACKEND.vercel.app",
+    // Optional: only these sites may open live connections (comma separated). Empty = any.
+    "ALLOWED_ORIGINS": ""
+  }
+  // Secrets (not in this file): npx wrangler secret put REALTIME_SECRET  /  CRON_SECRET
+}

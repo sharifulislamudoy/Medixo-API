@@ -1,21 +1,27 @@
 import { prisma } from "../../lib/prisma";
 import bcrypt from "bcryptjs";
+import { PHONE_ERROR, normalizeBdPhone } from "../../lib/phone";
 import { passwordError } from "../../lib/password";
+import { GeoError, cleanPoint, setShopLocation } from "../../lib/geo";
 
 export async function POST(req: Request) {
   try {
-    const { name, email, phone, password, address, shopName, role, deliveryCodeId } = await req.json();
+    const { name, email, phone: rawPhone, password, address, shopName, role, deliveryCodeId, location } = await req.json();
 
     const pwError = passwordError(password);
     if (pwError) return Response.json({ error: pwError }, { status: 400 });
     if (role !== "SHOP_OWNER") return Response.json({error:"Customer registration only"},{status:400});
     // Basic validation
-    if (!name || !email || !phone || !password || !address || !role) {
+    if (!name || !email || !rawPhone || !password || !address || !role) {
       return Response.json(
         { error: "Missing required fields" },
         { status: 400 }
       );
     }
+
+    // one form for every number (01XXXXXXXXX), so login works however it is typed
+    const phone = normalizeBdPhone(rawPhone);
+    if (!phone) return Response.json({ error: PHONE_ERROR }, { status: 400 });
 
     // Check if user already exists
     const existingUser = await prisma.user.findFirst({
@@ -34,10 +40,21 @@ export async function POST(req: Request) {
     if (typeof deliveryCodeId !== "string" || !deliveryCodeId || !await prisma.deliveryCode.findUnique({where:{id:deliveryCodeId},select:{id:true}})) {
       return Response.json({error:"Select a valid delivery code."},{status:400});
     }
+    // the shop's pin, taken on the phone at the shop (optional; an admin can set it later)
+    let pin: ReturnType<typeof cleanPoint> | null = null;
+    if (location != null) {
+      try {
+        pin = cleanPoint(location);
+      } catch (e) {
+        if (e instanceof GeoError) return Response.json({ error: e.message }, { status: 400 });
+        throw e;
+      }
+    }
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // Create user
-    const user = await prisma.user.create({
+    // Create user (and the pin's first history line)
+    const user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
       data: {
         name,
         email,
@@ -48,6 +65,9 @@ export async function POST(req: Request) {
         role: "SHOP_OWNER",
         deliveryCode: { connect: { id: deliveryCodeId } },
       },
+      });
+      if (pin) await setShopLocation(tx, created.id, pin, "SIGNUP", created.id, "Taken at sign-up");
+      return created;
     });
 
     // Remove password from response

@@ -3,7 +3,8 @@
 //             mark read (all, or the ids given)        POST notifications/read  {ids?}
 //             one-time ticket for the live socket      POST notifications/socket-ticket
 //   Admin:    reviews with summary and star filter     GET  admin/reviews?stars=&q=
-import { Body, Controller, ForbiddenException, Get, Post, Query, Req } from "@nestjs/common";
+import { Body, Controller, ForbiddenException, Get, Post, Query, Req, ServiceUnavailableException } from "@nestjs/common";
+import { phoneSearch } from "../lib/phone";
 import type { Request } from "express";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
@@ -39,7 +40,10 @@ export class NotificationsController {
   @Post("notifications/socket-ticket")
   async ticket(@Req() req: Request) {
     const me = await customer(req);
-    return { ticket: issueTicket(me.id) };
+    const t = issueTicket(`user:${me.id}`);
+    // live updates not set up: the bell keeps checking on its timer
+    if (!t) throw new ServiceUnavailableException("Live updates are not configured.");
+    return t;
   }
 
   @Get("admin/reviews")
@@ -56,7 +60,7 @@ export class NotificationsController {
               { invoiceNo: { contains: search, mode: "insensitive" } },
               { user: { shopName: { contains: search, mode: "insensitive" } } },
               { user: { name: { contains: search, mode: "insensitive" } } },
-              { user: { phone: { contains: search } } },
+              { user: { phone: { contains: phoneSearch(search) ?? search } } },
             ],
           }
         : {}),

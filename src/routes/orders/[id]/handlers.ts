@@ -1,6 +1,7 @@
 import { getServerSession } from '../../../lib/context';
 import { prisma } from '../../../lib/prisma';
 import { recalcOrder, syncOrderStock } from "../../../lib/invoice";
+import { refreshOffers, releasePersonalOffers } from "../../../lib/offers";
 
 // GET order details
 export async function GET(
@@ -94,6 +95,8 @@ export async function PATCH(
         { status: 'CANCELLED', lines: order.items },
         "Cancelled by customer",
       );
+      // one-time personal offers this order used are free again
+      await releasePersonalOffers(tx, order);
       await recalcOrder(tx, id);
     });
 
@@ -195,7 +198,8 @@ export async function PUT(
         { status: order.status, lines: afterLines },
         "Order edited by customer",
       );
-      await recalcOrder(tx, id);
+      // the order changed: decide its offers again (e.g. it went above or below an offer minimum)
+      await refreshOffers(tx, id);
     });
 
     return Response.json({ message: 'Order updated successfully' });

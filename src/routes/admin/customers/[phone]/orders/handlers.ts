@@ -1,3 +1,4 @@
+import { normalizeBdPhone } from "../../../../../lib/phone";
 import { getServerSession } from '../../../../../lib/context';
 import { prisma } from '../../../../../lib/prisma';
 
@@ -11,7 +12,9 @@ export async function GET(
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { phone } = await params;
+    const { phone: raw } = await params;
+    // the number in the link may be typed as +880…, with spaces, etc.
+    const phone = normalizeBdPhone(decodeURIComponent(raw)) ?? decodeURIComponent(raw);
 
     // Get all orders for this phone number
     const orders = await prisma.order.findMany({

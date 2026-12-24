@@ -38,7 +38,7 @@ export class CheckoutController {
     const settings = await getAppSettings(prisma);
     const d = await decideOffers(prisma, { userId: u.id, orderDate: new Date(), items: lines }, settings);
     for (const l of lines) l.extraDiscountPercent = d.extraFor.get(l.productId)?.percent ?? 0;
-    const inv = calcInvoicePaisa(lines, { offerPercent: d.offerPercent, offerMinAmount: d.offerMinAmount, bonusPercent: d.bonusPercent });
+    const inv = calcInvoicePaisa(lines, { offerPercent: d.offerPercent, offerMinAmount: d.offerMinAmount, bonusPercent: d.bonusPercent, personalPercent: d.personalPercent, personalMinAmount: d.personalMinAmount });
     // the next order offer this bag could reach (to nudge: "add ৳X more for 1%")
     const gross = inv.gross;
     const nextOffer =
@@ -47,8 +47,11 @@ export class CheckoutController {
         : null;
     return {
       subtotal: toTaka(inv.gross),
-      // order offer: from Settings, or a better personal one for this shop
-      orderOffer: inv.offerDiscount > 0 ? { percent: d.offerPercent, amount: toTaka(inv.offerDiscount), personal: !!d.orderOffer } : null,
+      // step 1: order offer (Settings), on the subtotal
+      orderOffer: inv.offerDiscount > 0 ? { percent: d.offerPercent, amount: toTaka(inv.offerDiscount), personal: false } : null,
+      afterOrderOffer: toTaka(inv.afterOffer),
+      // step 2: this shop's personal order offer, on what is left after step 1
+      personalOffer: inv.personalDiscount > 0 ? { percent: d.personalPercent, amount: toTaka(inv.personalDiscount), on: toTaka(inv.afterOffer) } : null,
       monthlyOffer: inv.bonusDiscount > 0 ? { percent: d.bonusPercent, amount: toTaka(inv.bonusDiscount) } : null,
       // personal product offers (extra % on some products)
       extraDiscount: inv.extraDiscount > 0 ? toTaka(inv.extraDiscount) : 0,

@@ -1,54 +1,70 @@
-// Live messages to signed-in customers (socket.io on the same port as the API).
+// Live updates through the Cloudflare realtime worker (realtime/ folder), so the API itself can run
+// serverless on Vercel (no open sockets, no timers here).
 //
-// Sign-in for the socket: the browser never sees the session token (it is an httpOnly cookie on
-// the customer site). So the customer site asks POST /api/notifications/socket-ticket (with the
-// cookie, through its own proxy) and gets a one-time ticket that works for 60 seconds. The
-// browser connects with that ticket and joins its own room "user:<id>".
+//   Browser ── asks the API (signed in) for a ticket ──▶ { ticket, url }
+//   Browser ── opens  wss://<worker>/connect?ticket=… ──▶ Cloudflare (one room per channel)
+//   API     ── after a change: POST <worker>/publish ──▶ Cloudflare ──▶ every open tab in that room
 //
-// If the socket cannot connect (blocked network, wrong URL), nothing breaks: the bell also
-// re-checks on a timer and when the tab comes back.
-import { randomBytes } from "node:crypto";
-import type { Server as HttpServer } from "node:http";
-import { Server } from "socket.io";
+// Channels: "user:<id>" (a shop's bell), "admin" (live map, Buying page), "suppliers" (/supplier).
+// The browser only gets a "something changed" message; it then reloads from the API as before, so
+// the API stays the only source of numbers. If the worker is not set up (REALTIME_URL empty) or
+// down, nothing breaks: every page also re-checks on a timer.
+//
+// Env (backend): REALTIME_URL  = https://medixo-realtime.<you>.workers.dev
+//                REALTIME_SECRET = same long random text as the worker's REALTIME_SECRET
+import { createHmac } from "node:crypto";
 
 const TICKET_MS = 60_000;
-const tickets = new Map<string, { userId: string; expires: number }>();
-let io: Server | null = null;
 
-export function issueTicket(userId: string) {
-  const now = Date.now();
-  for (const [k, t] of tickets) if (t.expires <= now) tickets.delete(k);
-  const ticket = randomBytes(24).toString("base64url");
-  tickets.set(ticket, { userId, expires: now + TICKET_MS });
-  return ticket;
+function secret() {
+  const s = process.env.REALTIME_SECRET;
+  return s && s.length >= 32 ? s : null;
+}
+const baseUrl = () => (process.env.REALTIME_URL || "").replace(/\/+$/, "");
+export const realtimeOn = () => !!(baseUrl() && secret());
+
+const b64 = (s: string) => Buffer.from(s).toString("base64url");
+const sign = (body: string, key: string) => createHmac("sha256", key).update(body).digest("base64url");
+
+/**
+ * One-time-ish ticket (valid 60 s) to join one channel. Signed, so the worker can check it
+ * without asking the API, and nothing has to be remembered here (works on serverless).
+ * Returns null when live updates are not configured.
+ */
+export function issueTicket(channel: string) {
+  const key = secret();
+  const url = baseUrl();
+  if (!key || !url) return null;
+  const body = b64(JSON.stringify({ c: channel, e: Date.now() + TICKET_MS }));
+  // browsers connect with wss:// to the same host
+  return { ticket: `${body}.${sign(body, key)}`, url: url.replace(/^http/, "ws") + "/connect" };
 }
 
-function useTicket(ticket: unknown) {
-  if (typeof ticket !== "string") return null;
-  const t = tickets.get(ticket);
-  tickets.delete(ticket);
-  return t && t.expires > Date.now() ? t.userId : null;
+/** Tell every open tab in a channel that something changed. Never throws; waits at most 2.5 s. */
+export async function publish(channel: string, event: string, data: unknown = {}) {
+  const key = secret();
+  const url = baseUrl();
+  if (!key || !url) return false;
+  try {
+    const r = await fetch(url + "/publish", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + key },
+      body: JSON.stringify({ channel, event, data }),
+      signal: AbortSignal.timeout(2500),
+    });
+    return r.ok;
+  } catch (e) {
+    console.error("[realtime] publish failed:", channel, event, e instanceof Error ? e.message : e);
+    return false;
+  }
 }
 
-export function startRealtime(server: HttpServer) {
-  io = new Server(server, {
-    path: "/socket.io",
-    // Sign-in is the ticket, not a cookie, so any site origin may connect
-    cors: { origin: true, credentials: false },
-  });
-  io.use((socket, next) => {
-    const userId = useTicket(socket.handshake.auth?.ticket);
-    if (!userId) return next(new Error("unauthorized"));
-    socket.data.userId = userId;
-    next();
-  });
-  io.on("connection", (socket) => {
-    socket.join(`user:${socket.data.userId}`);
-  });
-  return io;
-}
-
-/** Send to every open tab of this user. Does nothing if the socket server is not running (scripts, tests). */
+/** Send to every open tab of this shop (bell). */
 export function emitToUser(userId: string, event: string, payload: unknown) {
-  io?.to(`user:${userId}`).emit(event, payload);
+  return publish(`user:${userId}`, event, payload);
+}
+
+/** Buying list changed: admin Buying page and every supplier page reload. */
+export function buyingChanged(reason: string) {
+  return Promise.all([publish("admin", "buying", { reason }), publish("suppliers", "buying", { reason })]);
 }

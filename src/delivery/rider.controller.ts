@@ -87,6 +87,8 @@ export class RiderController {
       select: {
         id: true, invoiceNo: true, orderDate: true, userId: true, customerName: true, customerShopName: true,
         customerPhone: true, customerAddress: true, totalAmount: true, _count: { select: { items: true } },
+        // the shop's pin, for the map, the distance and the Directions button
+        user: { select: { shopLat: true, shopLng: true, shopLocationAccuracy: true } },
       },
     });
     const dues = await dueByCustomer(prisma, [...new Set(orders.map((o) => o.userId))]);
@@ -94,7 +96,9 @@ export class RiderController {
     const out = orders.map((o) => {
       const previousDue = Math.max(0, dues.get(o.userId) ?? 0);
       toCollect += toPaisa(o.totalAmount);
-      return { ...o, items: o._count.items, previousDue };
+      const { user, _count, ...rest } = o;
+      const pin = user.shopLat != null && user.shopLng != null ? { lat: user.shopLat, lng: user.shopLng, accuracy: user.shopLocationAccuracy } : null;
+      return { ...rest, _count, items: _count.items, previousDue, location: pin };
     });
     // toCollect = today's orders only (old dues are the office's)
     return { code: me.deliveryCode?.code ?? null, name: me.name, orders: out, toCollect: toTaka(toCollect) };
@@ -111,8 +115,13 @@ export class RiderController {
     if (!order || !me.deliveryCodeId || order.deliveryCodeId !== me.deliveryCodeId) throw new NotFoundException("Order not found or not yours.");
     const account = await customerAccount(prisma, order.userId, { excludeOrderId: order.id });
     const payments = await prisma.payment.aggregate({ where: { orderId: order.id }, _sum: { amount: true } });
+    const shop = await prisma.user.findUnique({ where: { id: order.userId }, select: { shopLat: true, shopLng: true, shopLocationAccuracy: true } });
+    const pending = await prisma.locationRequest.findFirst({ where: { userId: order.userId, riderId: me.id, status: "PENDING" }, select: { createdAt: true } });
     return {
       order,
+      // the shop's pin (null = none yet) and whether this delivery man already suggested one
+      shopLocation: shop?.shopLat != null && shop?.shopLng != null ? { lat: shop.shopLat, lng: shop.shopLng, accuracy: shop.shopLocationAccuracy } : null,
+      locationSuggestedAt: pending?.createdAt ?? null,
       invoice: calcInvoice(order.items, termsOf(order)),
       previousDue: Math.max(0, account.due),
       advance: Math.max(0, -account.due),

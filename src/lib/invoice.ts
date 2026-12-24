@@ -29,15 +29,28 @@ type Tx = Prisma.TransactionClient;
 export const OFFER_MIN_AMOUNT = 4000;
 
 /** The offer terms an order was processed with */
-export type OfferTerms = { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number };
+export type OfferTerms = {
+  offerPercent: number;
+  offerMinAmount?: number | null;
+  bonusPercent?: number;
+  /** personal order offer: taken after the order offer, on what is left */
+  personalPercent?: number;
+  personalMinAmount?: number | null;
+};
 /** Use when only the plain amounts are needed */
 export const NO_OFFER: OfferTerms = { offerPercent: 0 };
 /** Picks the offer terms out of an order row */
-export const termsOf = (o: { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number }): OfferTerms => ({
+// personalPercent / personalMinAmount are required here on purpose: an order loaded without them would
+// silently lose its personal offer, so the compiler makes every query select them.
+export const termsOf = (o: { offerPercent: number; offerMinAmount?: number | null; bonusPercent?: number; personalPercent: number; personalMinAmount: number | null }): OfferTerms => ({
   offerPercent: o.offerPercent,
   offerMinAmount: o.offerMinAmount ?? null,
   bonusPercent: o.bonusPercent ?? 0,
+  personalPercent: o.personalPercent ?? 0,
+  personalMinAmount: o.personalMinAmount ?? null,
 });
+/** fields to select so termsOf works */
+export const TERMS_SELECT = { offerPercent: true, offerMinAmount: true, bonusPercent: true, personalPercent: true, personalMinAmount: true } as const;
 // (The old fixed "৳500 or less is cancelled at processing" rule is gone: the minimum delivery amount is
 // now a setting, checked at dispatch — see lib/order-checks.ts.)
 
@@ -97,11 +110,16 @@ export type Invoice = {
   offerMin: number;
   /** order offer amount */
   offerDiscount: number;
+  /** billed − order offer: what the personal offer is taken on */
+  afterOffer: number;
+  personalApplies: boolean;
+  /** personal order offer amount (on afterOffer) */
+  personalDiscount: number;
   /** monthly offer amount */
   bonusDiscount: number;
   /** personal product offers */
   extraDiscount: number;
-  /** offerDiscount + bonusDiscount + extraDiscount */
+  /** offerDiscount + personalDiscount + bonusDiscount + extraDiscount */
   discount: number;
   /** billed - discount, before rounding */
   beforeRound: number;
@@ -114,7 +132,9 @@ export type Invoice = {
 /** Whole taka: 50 paisa or more goes up, less than 50 paisa goes down (12.50 → 13, 12.49 → 12). In paisa. */
 export const roundTakaPaisa = (paisa: number) => Math.floor((paisa + 50) / 100) * 100;
 
-/** Pure calculation, in paisa. Same input always gives the same result. */
+/** Pure calculation, in paisa. Same input always gives the same result.
+ *  Steps: billed (boxes kept) → − order offer (on billed) → − personal order offer (on what is left)
+ *         → − monthly offer (on billed) → − personal product offers (their lines) → rounding → total */
 export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
   const offerPercent = terms.offerPercent;
   const offerMin = terms.offerMinAmount ?? OFFER_MIN_AMOUNT;
@@ -135,8 +155,12 @@ export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
   const offerBase = gross - customerReturns;
   const offerApplies = offerPercent > 0 && offerBase > toPaisa(offerMin) && billed > 0;
   const offerDiscount = offerApplies ? Math.round((billed * offerPercent) / 100) : 0;
+  const afterOffer = billed - offerDiscount;
+  const personalPercent = terms.personalPercent ?? 0;
+  const personalApplies = personalPercent > 0 && offerBase > toPaisa(terms.personalMinAmount ?? 0) && billed > 0;
+  const personalDiscount = personalApplies ? Math.round((afterOffer * personalPercent) / 100) : 0;
   const bonusDiscount = bonusPercent > 0 && billed > 0 ? Math.round((billed * bonusPercent) / 100) : 0;
-  const discount = offerDiscount + bonusDiscount + extraDiscount;
+  const discount = offerDiscount + personalDiscount + bonusDiscount + extraDiscount;
   const beforeRound = billed - discount;
   const total = roundTakaPaisa(beforeRound);
   return {
@@ -148,6 +172,9 @@ export function calcInvoicePaisa(lines: LineQty[], terms: OfferTerms) {
     offerApplies,
     offerMin: toPaisa(offerMin),
     offerDiscount,
+    afterOffer,
+    personalApplies,
+    personalDiscount,
     bonusDiscount,
     extraDiscount,
     discount,
@@ -169,6 +196,9 @@ export function calcInvoice(lines: LineQty[], terms: OfferTerms): Invoice {
     offerApplies: p.offerApplies,
     offerMin: toTaka(p.offerMin),
     offerDiscount: toTaka(p.offerDiscount),
+    afterOffer: toTaka(p.afterOffer),
+    personalApplies: p.personalApplies,
+    personalDiscount: toTaka(p.personalDiscount),
     bonusDiscount: toTaka(p.bonusDiscount),
     extraDiscount: toTaka(p.extraDiscount),
     discount: toTaka(p.discount),
@@ -194,7 +224,7 @@ const lineSelect = {
 export async function recalcOrder(tx: Tx, orderId: string) {
   const order = await tx.order.findUniqueOrThrow({
     where: { id: orderId },
-    select: { offerPercent: true, offerMinAmount: true, bonusPercent: true, items: { select: lineSelect } },
+    select: { ...TERMS_SELECT, items: { select: lineSelect } },
   });
   const inv = calcInvoice(order.items, termsOf(order));
   await tx.order.update({

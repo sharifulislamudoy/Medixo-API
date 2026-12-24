@@ -79,6 +79,66 @@ model User {
   accountHolderName      String?
   sessions               Session[]
   pageViews              PageView[] 
+  /// Shop location (GPS pin) — set at sign-up or by an admin; see src/locations/locations.controller.ts
+  shopLat                Float?
+  shopLng                Float?
+  /// GPS accuracy in metres when the pin was taken (empty = placed by hand on the map)
+  shopLocationAccuracy   Float?
+  shopLocationAt         DateTime?
+  shopLocationChanges    ShopLocationChange[]    @relation("ShopLocationShop")
+  locationRequests       LocationRequest[]       @relation("LocationRequestShop")
+  /// delivery man: last position sent by the delivery app (only while the app is open)
+  riderLocation          RiderLocation?
+}
+
+/// Every time a shop's pin is set or moved: who, when, from where to where.
+model ShopLocationChange {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation("ShopLocationShop", fields: [userId], references: [id], onDelete: Cascade)
+  lat         Float
+  lng         Float
+  accuracy    Float?
+  oldLat      Float?
+  oldLng      Float?
+  /// SIGNUP (customer's phone at sign-up) | ADMIN | RIDER (approved suggestion from a delivery man)
+  source      String
+  changedById String?
+  note        String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+/// A delivery man at the door says "the shop is here". An admin approves (pin moves) or rejects.
+model LocationRequest {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation("LocationRequestShop", fields: [userId], references: [id], onDelete: Cascade)
+  riderId     String
+  lat         Float
+  lng         Float
+  accuracy    Float?
+  note        String?
+  /// PENDING | APPROVED | REJECTED
+  status      String    @default("PENDING")
+  decidedById String?
+  decidedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([status, createdAt])
+}
+
+/// Latest position of each delivery man (one row each, overwritten). Sent only while the delivery app is open.
+model RiderLocation {
+  riderId   String   @id
+  rider     User     @relation(fields: [riderId], references: [id], onDelete: Cascade)
+  lat       Float
+  lng       Float
+  accuracy  Float?
+  heading   Float?
+  speed     Float?
+  updatedAt DateTime @updatedAt
 }
 
 model Session {
@@ -165,6 +225,9 @@ model Product {
   description       String?           @db.Text
   sellPrice         Float
   costPrice         Float
+  /// Moving average buying cost per box (taka, full precision). Updated on every buy (see src/lib/avg-cost.ts);
+  /// copied into each order line when the order is delivered. Empty = never bought in our records.
+  avgCost           Float?
   nextPurchasePrice Float?
   profitMargin      Float
   /// Shown as "Purchase Discount (%)" in the admin panel: (MRP - Cost) / MRP x 100
@@ -256,6 +319,11 @@ model Order {
   offerMinAmount   Float?
   /// Monthly offer in %: on the first order of a month after a big month (no minimum amount)
   bonusPercent     Float         @default(0)
+  /// Personal order offer in % (this shop only). Taken AFTER the order offer, on what is left:
+  /// billed − order offer − personal offer → rounding → net. 0 = none.
+  personalPercent  Float         @default(0)
+  /// that personal offer's minimum order amount (empty = no minimum)
+  personalMinAmount Float?
   payments         Payment[]
   userId           String
   user             User          @relation(fields: [userId], references: [id])
@@ -277,6 +345,8 @@ model Order {
   statusNote       String?
   /// the admin looked at a possible duplicate with this order and kept it
   duplicateReviewed Boolean  @default(false)
+  /// an admin placed this order for the shop (by phone etc.); empty = the shop ordered itself
+  createdById      String?
   /// the admin approved dispatching it although it is below the minimum delivery amount
   smallOrderApproved Boolean @default(false)
   /// merged orders: when the last of them was placed (printed as "Order date"; empty = orderDate)
@@ -307,6 +377,13 @@ model OrderItem {
   faultReturnQuantity Int   @default(0)
   /// Extra % off this line from a personal product offer (set when the order is processed)
   extraDiscountPercent Float @default(0)
+  /// the product's sell price when the admin chose to keep this line's old price (not asked again for that price)
+  priceKeptFor     Float?
+  /// Buying cost per box, fixed when the order was delivered (the product's moving average at that moment).
+  /// Set by the database trigger "OrderItem_unitCost"; never changes after delivery.
+  unitCost         Float?
+  /// true when the product had no buying record then, so its saved cost price was used
+  unitCostEstimated Boolean      @default(false)
   createdAt        DateTime @default(now())
 }
 
@@ -392,7 +469,12 @@ model PurchaseItem {
 
 model Procurement {
   publicKey String? @unique
+  /// closing time while OPEN (the timer); after closing, when it closed
   expiresAt DateTime?
+  /// Buying session: DRAFT (list being checked) → OPEN (suppliers see it on the one link /supplier) → CLOSED
+  state     String  @default("CLOSED")
+  opensAt   DateTime?
+  closedAt  DateTime?
   sourceOrderIds String[] @default([])
   id        String            @id @default(cuid())
   prNumber  String            @unique
@@ -526,6 +608,10 @@ model SupplierOffer {
   exchanges SupplierExchange[]
   requestId String
   quantity Int
+  /// boxes this supplier wins: cheapest rate first (earlier offer first on the same rate), never below what was received
+  allocated Int @default(0)
+  /// boxes of `allocated` the supplier did not bring and we stopped waiting for ("not coming")
+  shortQuantity Int @default(0)
   rate Decimal @db.Decimal(12,2)
   createdAt DateTime @default(now())
   @@unique([vendorId,requestId])

@@ -12,7 +12,7 @@ import {
   syncOrderStock,
   termsOf,
 } from '../../../../lib/invoice';
-import { applyProcessingOffer, getAppSettings, releasePersonalOffers } from '../../../../lib/offers';
+import { applyProcessingOffer, getAppSettings, refreshOffers, releasePersonalOffers } from '../../../../lib/offers';
 import { customerAccount, lockCustomer, paidPerOrder, syncPaymentStatus } from '../../../../lib/payments';
 
 const STATUSES: OrderStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'RETURNED'];
@@ -163,7 +163,9 @@ export async function PUT(
         { status: order.status, lines: afterLines },
         'Invoice edited by admin',
       );
-      await recalcOrder(tx, id);
+      // still PENDING: the offers follow the new lines (later the processed terms stay, see lib/offers.ts)
+      if (order.status === 'PENDING') await refreshOffers(tx, id);
+      else await recalcOrder(tx, id);
       await lockCustomer(tx, order.userId);
       await syncPaymentStatus(tx, order.userId);
     });
@@ -220,7 +222,7 @@ export async function PATCH(
         }
       }
       // Leaving PENDING by hand gets the same offer rule as processing
-      if (order.status === 'PENDING' && status !== 'CANCELLED' && order.offerPercent === 0 && order.bonusPercent === 0 && !order.personalOfferIds.length)
+      if (order.status === 'PENDING' && status !== 'CANCELLED')
         await applyProcessingOffer(tx, order, await getAppSettings(tx));
       // a cancelled order gives its one-time personal offers back
       if (status === 'CANCELLED' && order.status !== 'CANCELLED') await releasePersonalOffers(tx, order);
