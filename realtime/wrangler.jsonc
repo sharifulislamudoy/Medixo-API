@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "medixo-realtime",
+  "name": "medixo-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-01",
   "observability": { "enabled": true },
@@ -13,9 +13,9 @@
   "triggers": { "crons": ["30 4 * * *"] },
   "vars": {
     // Your backend on Vercel (no trailing slash)
-    "BACKEND_URL": "https://YOUR-BACKEND.vercel.app",
+    "BACKEND_URL": "https://medixo-api.vercel.app",
     // Optional: only these sites may open live connections (comma separated). Empty = any.
-    "ALLOWED_ORIGINS": ""
+    "ALLOWED_ORIGINS": "https://medixobd.vercel.app,https://medixo-admin.vercel.app,https://medixo-delivery-nine.vercel.app"
   }
   // Secrets (not in this file): npx wrangler secret put REALTIME_SECRET  /  CRON_SECRET
 }
