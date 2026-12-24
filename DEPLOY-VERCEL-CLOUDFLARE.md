@@ -11,7 +11,7 @@ Vercel serverless: একটা request আসে, function চলে, তার
 
 ```
             ┌──────────── Vercel ─────────────┐
- Browser ──▶│ admin / customer / delivery app │──▶ backend (NestJS, api/index.js) ──▶ Neon DB
+ Browser ──▶│ admin / customer / delivery app │──▶ backend (NestJS, src/main.ts) ──▶ Neon DB
     ▲       └─────────────────────────────────┘        │  কিছু বদলালে: POST /publish
     │                                                  ▼
     │  WebSocket (wss)              ┌──────── Cloudflare Worker "medixo-realtime" ────────┐
@@ -63,15 +63,14 @@ npm install            # wrangler (Cloudflare CLI)
 
 1. প্রজেক্ট তৈরি:
    - Vercel → **Add New → Project** → backend-এর GitHub repo import করুন।
-   - **Root Directory:** `backend` (যদি repo-তে backend একটা folder হয়)।
-   - **Framework Preset:** `Other`।
-   - Build ও Output ঠিক করার দরকার নেই, `vercel.json` সব বলে দেয়: build = `npm run build`, function = `api/index.js`।
+   - **Framework Preset:** Vercel নিজেই **NestJS** চিনে নেয় আর `src/main.ts` চালায়। `vercel.json` বা `api/` folder লাগে না, রাখবেনও না। থাকলে build-এ error আসে: "No entrypoint found in output directory".
+   - Vercel-এ চললে `src/main.ts` background-এর কাজ (reorder reminder, payment label) চালায় না। ওগুলো প্রতিদিন Cloudflare cron চালায়।
 2. **Environment Variables** (Settings → Environment Variables), Production আর Preview দুটোতেই:
 
 | নাম | মান |
 |---|---|
 | `DATABASE_URL` | Neon-এর **pooled** URL (host-এ `-pooler` থাকে), শেষে যোগ করুন `&pgbouncer=true&connection_limit=3` |
-| `NODEJS_HELPERS` | `0` (Vercel-এর নিজস্ব body parsing বন্ধ, NestJS নিজে করবে) |
+| `NODEJS_HELPERS` | `0` (ঐচ্ছিক; থাকলে ক্ষতি নেই) |
 | `REALTIME_SECRET` | ধাপ 0-এর প্রথম secret |
 | `CRON_SECRET` | ধাপ 0-এর দ্বিতীয় secret |
 | `REALTIME_URL` | এখন ফাঁকা রাখুন, ধাপ 3-এর পরে বসাবেন |
@@ -192,7 +191,7 @@ cd backend && npm run start:dev    # http://127.0.0.1:4000
 
 - **Vercel Hobby (free)** শুধু ব্যক্তিগত, non-commercial কাজের জন্য। LargePharma ব্যবসা, তাই Vercel-এর নিয়ম মানতে হলে **Pro plan** লাগবে।
 - **Vercel function:**
-  - একটা request সর্বোচ্চ 60 সেকেন্ড (`vercel.json`-এ সেট করা)।
+  - একটা request-এর সময়সীমা Vercel-এর plan অনুযায়ী (Settings → Functions-এ দেখা যায়)।
   - Request body সর্বোচ্চ 4.5 MB। Media upload-এ বড় ছবি একসাথে দিলে আটকে যাবে, কয়েকটা করে দিন।
 - **Cloudflare Workers Free:**
   - দিনে 100,000 request।
