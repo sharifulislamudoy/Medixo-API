@@ -239,19 +239,26 @@ export class BoardController {
         requiredQuantity: true,
         remaining: true,
         currentRate: true,
-        product: { select: { brand: { select: { name: true } } } },
-        offers: { select: { vendorId: true, quantity: true, rate: true, allocated: true } },
+        mrp: true,
+        product: { select: { mrp: true, brand: { select: { name: true } } } },
+        offers: { select: { vendorId: true, quantity: true, rate: true, allocated: true, extra: true } },
+        forecasts: { where: { vendorId }, select: { quantity: true, rate: true, status: true, acceptedQuantity: true } },
       },
+      orderBy: { snapshotName: "asc" },
     });
     return {
       open: true,
       vendorName: vendor.name,
       expiresAt: list.expiresAt,
-      items: items.map(({ product, offers, currentRate, remaining, ...item }) => {
+      items: items.map(({ product, offers: all, forecasts, currentRate, remaining, mrp, ...item }) => {
+        const offers = all.filter((o) => !o.extra); // forecast extras are not part of the race
         const mine = offers.find((o) => o.vendorId === vendorId);
         const lowest = offers.length ? Math.min(...offers.map((o) => Number(o.rate))) : null;
+        const f = forecasts[0];
         return {
           ...item,
+          mrp: mrp ?? product?.mrp ?? null,
+          forecast: f ? { quantity: f.quantity, rate: Number(f.rate), status: f.status, acceptedQuantity: f.acceptedQuantity } : null,
           company: product?.brand?.name ?? null,
           maxRate: Number(currentRate),
           lowestRate: lowest,
@@ -288,7 +295,7 @@ export class BoardController {
       });
       if (!active) throw new UnauthorizedException();
       const mine = await tx.supplierOffer.findFirst({
-        where: { itemId, vendorId: session.vendorId },
+        where: { itemId, vendorId: session.vendorId, extra: false },
         include: { entries: { select: { id: true } } },
       });
       // the same request sent twice (bad network) is answered once

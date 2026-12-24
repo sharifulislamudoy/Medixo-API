@@ -207,8 +207,9 @@ const listSelect = {
       product: { select: { image: true, brand: { select: { name: true } }, stock: { select: { quantity: true } } } },
       offers: {
         orderBy: [{ rate: "asc" as const }, { createdAt: "asc" as const }],
-        select: { id: true, vendorName: true, quantity: true, allocated: true, rate: true, createdAt: true },
+        select: { id: true, vendorName: true, quantity: true, allocated: true, rate: true, createdAt: true, extra: true },
       },
+      _count: { select: { forecasts: { where: { status: "PENDING" } } } },
     },
   },
 };
@@ -219,7 +220,7 @@ async function listView(tx: Tx | typeof prisma, id: string) {
   const last = await lastRates(tx as Tx, list.items.map((i) => i.productId));
   return {
     ...list,
-    items: list.items.map(({ product, offers, currentRate, ...i }) => ({
+    items: list.items.map(({ product, offers, currentRate, _count, ...i }) => ({
       ...i,
       maxRate: currentRate ? Number(currentRate) : i.costPrice,
       company: product?.brand?.name ?? null,
@@ -228,7 +229,8 @@ async function listView(tx: Tx | typeof prisma, id: string) {
       stillComing: coming.get(i.productId) ?? 0,
       lastRate: last.get(i.productId) ?? null,
       covered: i.requiredQuantity - (i.remaining ?? i.requiredQuantity),
-      bestRate: offers.length ? Number(offers[0].rate) : null,
+      bestRate: offers.find((o) => !o.extra) ? Number(offers.find((o) => !o.extra)!.rate) : null,
+      pendingForecasts: _count.forecasts,
       offers: offers.map((o) => ({ ...o, rate: Number(o.rate) })),
     })),
   };

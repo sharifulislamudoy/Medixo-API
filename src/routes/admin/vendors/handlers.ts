@@ -1,4 +1,5 @@
 import { prisma } from '../../../lib/prisma';
+import { vendorProfileSelect } from '../../../lib/vendor-profile';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -13,14 +14,7 @@ export async function GET(request: Request) {
           { shopName: { contains: q, mode: 'insensitive' } },
         ],
       },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        bidEmail: true, address: true, bankName: true, accountName: true, accountNumber: true,
-        shopName: true,
-      },
+      select: vendorProfileSelect, // contact + bank / mobile banking (lib/vendor-profile.ts)
       orderBy: { name: 'asc' },
       
     });

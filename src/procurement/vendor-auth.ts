@@ -211,3 +211,18 @@ export async function vendorSession(req: Request) {
     throw new UnauthorizedException("Verify your email to continue.");
   return session;
 }
+
+/** Best-effort e-mail to a supplier (forecast accepted, …). Never throws: the change is already saved. */
+export async function mailVendor(to: string | null | undefined, subject: string, text: string) {
+  const user = process.env.GMAIL_USER;
+  const pass = process.env.GMAIL_APP_PASSWORD?.replace(/\s/g, "");
+  if (!to || !user || !pass) return false;
+  try {
+    const mail = nodemailer.createTransport({ service: "gmail", auth: { user, pass }, connectionTimeout: 10000, socketTimeout: 15000 });
+    await mail.sendMail({ from: user, to, subject, text });
+    return true;
+  } catch (error) {
+    console.error("[supplier mail] send failed:", error instanceof Error ? error.message : error);
+    return false;
+  }
+}

@@ -3,6 +3,7 @@
 import {SupplierAccounts} from "./procurement/supplier-accounts";
 import {BoardController} from "./procurement/board.controller";
 import {BuyingController} from "./procurement/buying.controller";
+import {SupplierInvoicesController} from "./procurement/invoices.controller";
 import {PricingController} from "./pricing/pricing.controller";
 import {CatalogController} from "./pricing/catalog.controller";
 import {RiderController} from "./delivery/rider.controller";
@@ -32,7 +33,7 @@ import { MediaController } from "./media.controller";
 import type { INestApplication } from "@nestjs/common";
 @Controller("health")
 class HealthController { @Get() async health() { await prisma.$queryRaw`SELECT 1`; return {ok:true}; } }
-@Module({controllers:[SupplierAccounts,BoardController,BuyingController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,PnlReportController,LocationsController,RealtimeController,CheckoutController,AdminOrdersController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
+@Module({controllers:[SupplierAccounts,BoardController,BuyingController,SupplierInvoicesController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,PnlReportController,LocationsController,RealtimeController,CheckoutController,AdminOrdersController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
 export class AppModule {}
 
 export async function createApp(): Promise<INestApplication> {

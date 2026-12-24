@@ -81,7 +81,6 @@ export function checkRate(
     w.push({ ...p, problem: `above break-even ৳${p.breakEvenPrice.toFixed(2)}: every box loses money` });
   if (p.mrp > 0 && toPaisa(p.rate) > toPaisa(p.mrp))
     w.push({ ...p, problem: `above MRP ৳${p.mrp.toFixed(2)}` });
-  if (p.mrp > 0 && toPaisa(p.rate) * 2 < toPaisa(p.mrp))
-    w.push({ ...p, problem: `less than half of MRP ৳${p.mrp.toFixed(2)} (typing mistake or wrong box size?)` });
+  // (no "too cheap" check: some products really cost far below MRP — the pharmacy's margin is big)
   return w;
 }

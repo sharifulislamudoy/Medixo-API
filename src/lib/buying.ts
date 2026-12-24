@@ -39,7 +39,9 @@ export async function allocateItem(tx: Tx, itemId: string) {
     where: { id: itemId },
     select: {
       requiredQuantity: true,
+      // extra boxes from an accepted forecast are never re-split
       offers: {
+        where: { extra: false },
         select: {
           id: true,
           quantity: true,
@@ -61,7 +63,7 @@ export async function allocateItem(tx: Tx, itemId: string) {
       received: o.entries.reduce((s, e) => s + (e.quantity ?? 0), 0),
     })),
   );
-  let covered = 0;
+  let covered = 0; // extras are on top of the need, so they do not count here
   for (const o of item.offers) {
     const a = split.get(o.id) ?? 0;
     covered += a;

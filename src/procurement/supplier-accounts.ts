@@ -18,6 +18,64 @@ import { moveStock } from "../lib/stock";
 import { updateReferenceCost } from "../lib/pricing";
 import { authenticate } from "../transport";
 import { vendorSession } from "./vendor-auth";
+import { vendorData, VendorInputError, vendorProfileSelect } from "../lib/vendor-profile";
+
+/**
+ * Goods from a supplier list arrived: ledger entry (what we owe), stock up, moving-average cost,
+ * reference cost. Same requestId twice = counted once. Used by "Receive" and by "Confirm invoice".
+ */
+export async function receiveOffer(
+  tx: Prisma.TransactionClient,
+  { offerId: id, quantity, requestId, actorId }: { offerId: string; quantity: number; requestId: string; actorId: string },
+) {
+  const b = { quantity };
+  const offer = await tx.supplierOffer.findUnique({
+    where: { id },
+    include: { item: { select: { productId: true, procurement: { select: { prNumber: true } } } } },
+  });
+  if (!offer) throw new NotFoundException();
+  await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${offer.vendorId} FOR UPDATE`;
+  const existing = await tx.supplierEntry.findUnique({
+    where: { id: requestId },
+  });
+  if (existing) {
+    if (existing.offerId !== id || existing.quantity !== b.quantity)
+      throw new ConflictException("Reference already used.");
+    return { id: existing.id };
+  }
+  const received = await tx.supplierEntry.aggregate({
+    where: { offerId: id, exchangeId: null },
+    _sum: { quantity: true },
+  });
+  // only the boxes this supplier won (cheapest first), minus boxes marked "not coming"
+  if ((received._sum.quantity ?? 0) + b.quantity > offer.allocated - offer.shortQuantity)
+    throw new ConflictException("Received quantity is more than this supplier was given.");
+  const entry = await tx.supplierEntry.create({
+    data: {
+      id: requestId,
+      actorId,
+      vendorId: offer.vendorId,
+      offerId: id,
+      quantity: b.quantity,
+      amount: offer.rate.times(b.quantity),
+    },
+    select: { id: true },
+  });
+  // Received goods go into stock (e.g. -20 + 15 received = -5).
+  // Same transaction as the receipt, and a retried request returns above, so stock is added exactly once.
+  const stock = await moveStock(tx, {
+    productId: offer.item.productId,
+    change: b.quantity,
+    type: "SUPPLIER_RECEIVE",
+    reference: offer.item.procurement.prNumber,
+    party: offer.vendorName,
+  });
+  // moving average buying cost (fixed into each order line when it is delivered)
+  await addToAverageCost(tx, offer.item.productId, b.quantity, offer.rate.toNumber(), stock);
+  // The product's reference cost moves 30% towards this buying rate (used for price alerts only)
+  await updateReferenceCost(tx, offer.item.productId, offer.rate.toNumber());
+  return { ...entry, stock };
+}
 
 async function admin(req: Request) {
   const actor = await authenticate(req);
@@ -26,14 +84,7 @@ async function admin(req: Request) {
 }
 
 type Tx = Prisma.TransactionClient;
-const profile = {
-  name: true,
-  shopName: true,
-  address: true,
-  bankName: true,
-  accountName: true,
-  accountNumber: true,
-} as const;
+const profile = vendorProfileSelect;
 const zero = new Prisma.Decimal(0);
 function startOfDhakaDay() {
   const offset = 6 * 3600000;
@@ -138,19 +189,17 @@ export class SupplierAccounts {
     @Body() b: Record<string, unknown>,
   ) {
     await admin(req);
-    const name = textValue(b.name, 200);
-    if (!name) throw new BadRequestException("Supplier name required.");
-    return prisma.vendor.update({
-      where: { id },
-      data: {
-        name,
-        address: textValue(b.address, 500),
-        bankName: textValue(b.bankName, 200),
-        accountName: textValue(b.accountName, 200),
-        accountNumber: textValue(b.accountNumber, 100),
-      },
-      select: profile,
-    });
+    let data;
+    try {
+      data = vendorData(b, { partial: true }); // only the fields that were sent change
+    } catch (e) {
+      if (e instanceof VendorInputError) throw new BadRequestException(e.message);
+      throw e;
+    }
+    const merged = { ...(await prisma.vendor.findUniqueOrThrow({ where: { id }, select: profile })), ...data };
+    if (merged.accountNumber && !merged.bankName) throw new BadRequestException("Add the bank name for this account number.");
+    if (!!merged.mobileBankingType !== !!merged.mobileBankingNumber) throw new BadRequestException("Mobile banking needs both the type and the number.");
+    return prisma.vendor.update({ where: { id }, data, select: profile });
   }
 
   @Post("admin/supplier-offers/:id/receive")
@@ -163,54 +212,7 @@ export class SupplierAccounts {
     const requestId = key(b.requestId);
     if (!Number.isSafeInteger(b.quantity) || b.quantity < 1)
       throw new BadRequestException("Enter a positive whole quantity.");
-    return prisma.$transaction(async (tx) => {
-      const offer = await tx.supplierOffer.findUnique({
-        where: { id },
-        include: { item: { select: { productId: true, procurement: { select: { prNumber: true } } } } },
-      });
-      if (!offer) throw new NotFoundException();
-      await tx.$queryRaw`SELECT id FROM "Vendor" WHERE id=${offer.vendorId} FOR UPDATE`;
-      const existing = await tx.supplierEntry.findUnique({
-        where: { id: requestId },
-      });
-      if (existing) {
-        if (existing.offerId !== id || existing.quantity !== b.quantity)
-          throw new ConflictException("Reference already used.");
-        return { id: existing.id };
-      }
-      const received = await tx.supplierEntry.aggregate({
-        where: { offerId: id, exchangeId: null },
-        _sum: { quantity: true },
-      });
-      // only the boxes this supplier won (cheapest first), minus boxes marked "not coming"
-      if ((received._sum.quantity ?? 0) + b.quantity > offer.allocated - offer.shortQuantity)
-        throw new ConflictException("Received quantity is more than this supplier was given.");
-      const entry = await tx.supplierEntry.create({
-        data: {
-          id: requestId,
-          actorId,
-          vendorId: offer.vendorId,
-          offerId: id,
-          quantity: b.quantity,
-          amount: offer.rate.times(b.quantity),
-        },
-        select: { id: true },
-      });
-      // Received goods go into stock (e.g. -20 + 15 received = -5).
-      // Same transaction as the receipt, and a retried request returns above, so stock is added exactly once.
-      const stock = await moveStock(tx, {
-        productId: offer.item.productId,
-        change: b.quantity,
-        type: "SUPPLIER_RECEIVE",
-        reference: offer.item.procurement.prNumber,
-        party: offer.vendorName,
-      });
-      // moving average buying cost (fixed into each order line when it is delivered)
-      await addToAverageCost(tx, offer.item.productId, b.quantity, offer.rate.toNumber(), stock);
-      // The product's reference cost moves 30% towards this buying rate (used for price alerts only)
-      await updateReferenceCost(tx, offer.item.productId, offer.rate.toNumber());
-      return { ...entry, stock };
-    });
+    return prisma.$transaction((tx) => receiveOffer(tx, { offerId: id, quantity: b.quantity, requestId, actorId }));
   }
 
   /**

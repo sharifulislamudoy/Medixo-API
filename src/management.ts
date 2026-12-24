@@ -4,6 +4,7 @@ import { prisma } from "./lib/prisma";
 import { UserStatus } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { passwordError } from "./lib/password";
+import { vendorData, VendorInputError, vendorProfileSelect } from "./lib/vendor-profile";
 const invalid = (error:string) => Response.json({error},{status:400});
 async function updateAccount(id:string, status?:UserStatus, deliveryCodeId?:string|null) {
   if (!id || (status !== undefined && !Object.values(UserStatus).includes(status))) return invalid("Invalid account or status");
@@ -66,8 +67,10 @@ export const extraControllers = [
     return Response.json({ok:true,signedOutSessions:sessions.count});
   }),
   endpoint("POST","admin/vendors","ADMIN",async req=>{
-    const {name,shopName,email,phone}=await req.json();
-    if(typeof name !== "string" || !name.trim()) return invalid("Vendor name is required");
-    return Response.json(await prisma.vendor.create({data:{name:name.trim(),shopName,email,phone}}),{status:201});
+    // contact + bank / mobile-banking details (checked in lib/vendor-profile.ts)
+    let data;
+    try { data=vendorData(await req.json()); }
+    catch(e){ if(e instanceof VendorInputError) return Response.json({error:e.message,message:e.message},{status:400}); throw e; }
+    return Response.json(await prisma.vendor.create({data:data as {name:string},select:vendorProfileSelect}),{status:201});
   })
 ];
