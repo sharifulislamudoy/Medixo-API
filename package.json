@@ -13,7 +13,7 @@
     "products:delete": "node --import tsx prisma/delete-products.ts",
     "media:sync": "node --import tsx prisma/sync-media.ts",
     "offers:refresh": "node --import tsx prisma/refresh-open-offers.ts",
-    "postinstall": "prisma generate && node scripts/migrate-production.mjs && exit 7"
+    "postinstall": "prisma generate && node scripts/migrate-production.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",
