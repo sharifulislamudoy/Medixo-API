@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "./lib/prisma";
 import { authenticate, digest, lifetime } from "./transport";
 import { clientOf, endLogins } from "./lib/login-events";
-import { normalizeBdPhone } from "./lib/phone";
+import { phoneForms } from "./lib/phone";
 @Controller("auth")
 export class AuthController {
   @Post("login") @HttpCode(200)
@@ -13,14 +13,19 @@ export class AuthController {
     const {phone,password,role} = body;
     if (typeof phone !== "string" || typeof password !== "string" || !["ADMIN","SHOP_OWNER","DELIVERY_BOY"].includes(String(role))) throw new BadRequestException();
     const client = clientOf(req, body.deviceId);
-    // "+880 1711-234567", "8801711234567" and "01711 234567" are all the same number
-    const normalized = normalizeBdPhone(phone);
-    const user =
-      (normalized ? await prisma.user.findUnique({where:{phone:normalized}}) : null) ??
-      await prisma.user.findUnique({where:{phone:phone.trim()}}); // an old account saved in another form
+    // "+880 1711-234567", "8801711234567" and "01711 234567" are all the same number. Two old accounts can
+    // still hold it in different forms: the one with this role and password signs in.
+    const accounts = await prisma.user.findMany({where:{phone:{in:[...new Set([...phoneForms(phone),phone.trim()])]}}});
+    let user = accounts.find(a => a.role === role) ?? accounts[0];
+    let matched = false;
+    for (const a of accounts) {
+      if (a.role !== role || !(await bcrypt.compare(password,a.password))) continue;
+      user = a; matched = true;
+      break;
+    }
     const failed = async (failReason: string) =>
       prisma.loginEvent.create({data:{userId:user?.id ?? null,phone:phone.slice(0,30),role:String(role),success:false,failReason,...client}}).catch(() => {});
-    if (!user || user.role !== role || !(await bcrypt.compare(password,user.password))) {
+    if (!user || !matched) {
       await failed("WRONG_PASSWORD");
       throw new UnauthorizedException("Incorrect phone or password for this portal");
     }

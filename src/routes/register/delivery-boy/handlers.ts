@@ -1,6 +1,6 @@
 import { prisma } from "../../../lib/prisma";
 import bcrypt from "bcryptjs";
-import { PHONE_ERROR, normalizeBdPhone } from "../../../lib/phone";
+import { PHONE_ERROR, normalizeBdPhone, phoneForms } from "../../../lib/phone";
 import { passwordError } from "../../../lib/password";
 
 export async function POST(req: Request) {
@@ -25,14 +25,14 @@ export async function POST(req: Request) {
       );
     }
 
-    // one form for every number (01XXXXXXXXX), so login works however it is typed
+    // one form for every number (+880 and 10 digits), so login works however it is typed
     const phone = normalizeBdPhone(rawPhone);
     if (!phone) return Response.json({ error: PHONE_ERROR }, { status: 400 });
 
     // Check if user already exists
     const existingUser = await prisma.user.findFirst({
       where: {
-        OR: [{ email }, { phone }],
+        OR: [{ email }, { phone: { in: phoneForms(phone) } }],
       },
     });
 

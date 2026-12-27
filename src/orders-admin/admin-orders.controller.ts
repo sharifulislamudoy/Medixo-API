@@ -46,7 +46,7 @@ export class AdminOrdersController {
         OR: [
           { shopName: { contains: q, mode: "insensitive" } },
           { name: { contains: q, mode: "insensitive" } },
-          { phone: { contains: normalizeBdPhone(q) ?? ph ?? q } },
+          { phone: { contains: ph ?? q } },
         ],
       },
       select: { id: true, name: true, shopName: true, phone: true, address: true, deliveryCode: { select: { code: true } } },
@@ -108,7 +108,7 @@ export class AdminOrdersController {
             customerName: user.name,
             customerShopName: user.shopName,
             customerAddress: user.address,
-            customerPhone: user.phone,
+            customerPhone: normalizeBdPhone(user.phone) ?? user.phone,
             deliveryDate: day ?? now,
             deliverySlot: slot,
             lastOrderedAt: now,

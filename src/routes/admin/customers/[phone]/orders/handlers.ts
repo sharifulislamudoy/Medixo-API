@@ -1,4 +1,4 @@
-import { normalizeBdPhone } from "../../../../../lib/phone";
+import { phoneForms } from "../../../../../lib/phone";
 import { getServerSession } from '../../../../../lib/context';
 import { prisma } from '../../../../../lib/prisma';
 
@@ -14,11 +14,11 @@ export async function GET(
 
     const { phone: raw } = await params;
     // the number in the link may be typed as +880…, with spaces, etc.
-    const phone = normalizeBdPhone(decodeURIComponent(raw)) ?? decodeURIComponent(raw);
+    const phones = phoneForms(decodeURIComponent(raw));
 
     // Get all orders for this phone number
     const orders = await prisma.order.findMany({
-      where: { customerPhone: phone },
+      where: { customerPhone: { in: phones } },
       orderBy: { orderDate: 'desc' },
       select: {
         id: true,
@@ -32,7 +32,7 @@ export async function GET(
 
     // Also get the latest customer info from the most recent order (or first)
     const customerInfo = await prisma.order.findFirst({
-      where: { customerPhone: phone },
+      where: { customerPhone: { in: phones } },
       select: {
         customerName: true,
         customerShopName: true,

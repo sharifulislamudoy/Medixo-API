@@ -7,6 +7,7 @@
 import type { Prisma } from "@prisma/client";
 import { calcInvoicePaisa, NO_OFFER, recalcOrder, toPaisa } from "./invoice";
 import { dhakaMonthRange } from "./dhaka-time";
+import { PHONE_ERROR, normalizeBdPhone } from "./phone";
 
 type Db = Prisma.TransactionClient | typeof import("./prisma").prisma;
 
@@ -61,8 +62,8 @@ export async function getAppSettings(db: Db): Promise<AppSettingsValue> {
 
 export class SettingsError extends Error {}
 
-/** Checks and cleans settings sent by the admin */
-export function readSettings(b: Record<string, unknown>): AppSettingsValue {
+/** Checks and cleans settings sent by the admin. `savedPhone`: the invoice phone now in the database. */
+export function readSettings(b: Record<string, unknown>, savedPhone?: string): AppSettingsValue {
   const money = (k: string, max: number) => {
     const v = Number(b?.[k]);
     if (!Number.isFinite(v) || v < 0 || v > max) throw new SettingsError(`${k}: enter an amount from 0 to ${max}.`);
@@ -87,12 +88,12 @@ export function readSettings(b: Record<string, unknown>): AppSettingsValue {
     // on unless the admin turned it off
     reorderReminders: b?.reorderReminders !== false,
     ...tierRules(b),
-    ...invoiceSettings(b),
+    ...invoiceSettings(b, savedPhone),
   };
 }
 
 /** Printed invoice header and the customer site address (for the barcode link) */
-function invoiceSettings(b: Record<string, unknown>) {
+function invoiceSettings(b: Record<string, unknown>, savedPhone?: string) {
   const text = (k: keyof AppSettingsValue, max: number) => {
     const v = b?.[k];
     if (v === undefined || v === null) return String(DEFAULT_SETTINGS[k]);
@@ -111,10 +112,14 @@ function invoiceSettings(b: Record<string, unknown>) {
   if (!ok) throw new SettingsError("Customer website must start with http:// or https:// (e.g. https://medixo.com.bd).");
   const email = text("invoiceEmail", 100);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new SettingsError("Invoice email looks wrong (e.g. office.medixo@gmail.com).");
+  // an old number that does not fit may stay while other settings are saved; a new one must be right
+  const typedPhone = text("invoicePhone", 60);
+  const phone = normalizeBdPhone(typedPhone) ?? typedPhone;
+  if (phone && phone !== savedPhone && !normalizeBdPhone(phone)) throw new SettingsError(`Invoice phone: ${PHONE_ERROR}`);
   return {
     invoiceCompany: company,
     invoiceAddress: text("invoiceAddress", 200),
-    invoicePhone: text("invoicePhone", 60),
+    invoicePhone: phone,
     invoiceEmail: email,
     invoiceWebsite: text("invoiceWebsite", 120).replace(/\/+$/, ""),
     customerSiteUrl: site,
