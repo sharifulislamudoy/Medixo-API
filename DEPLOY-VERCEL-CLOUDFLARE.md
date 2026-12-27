@@ -74,6 +74,7 @@ npm install            # wrangler (Cloudflare CLI)
 | `REALTIME_SECRET` | ধাপ 0-এর প্রথম secret |
 | `CRON_SECRET` | ধাপ 0-এর দ্বিতীয় secret |
 | `REALTIME_URL` | এখন ফাঁকা রাখুন, ধাপ 3-এর পরে বসাবেন |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | টেলিগ্রাম অ্যালার্ট (নিচে দেখুন)। ফাঁকা থাকলে শুধু অ্যালার্ট বন্ধ থাকে |
 | বাকি সব | আপনার `backend/.env`-এ যা আছে সব (Gmail, Cloudinary, GROQ, SUPPLIER_OTP_SECRET, ADMIN_… ইত্যাদি) |
 
 3. **Settings → Functions → Region:** Neon DB যে region-এ আছে তার সবচেয়ে কাছেরটা বাছুন। যেমন Neon Singapore হলে `sin1`। দূরে হলে প্রতিটা query ধীর হবে।
@@ -140,6 +141,17 @@ Deploy হওয়ার পর তিনটা app-এর ঠিকানা w
 ```bash
 npx wrangler deploy
 ```
+
+---
+
+## টেলিগ্রাম অ্যালার্ট (নতুন অর্ডার আর অস্বাভাবিক বেশি অর্ডার)
+
+1. Telegram-এ **@BotFather** খুলে `/newbot` পাঠান, নাম দিন। সে একটা **token** দেবে। Token কাউকে দেবেন না, GitHub-এও রাখবেন না।
+2. নতুন bot-টা খুলে **Start** চাপুন, একটা মেসেজ পাঠান।
+3. Browser-এ খুলুন `https://api.telegram.org/bot<TOKEN>/getUpdates`। `"chat":{"id":123456789` এর সংখ্যাটা আপনার **chat id**। গ্রুপে চাইলে bot-কে গ্রুপে নিয়ে `/start` লিখুন; গ্রুপের id মাইনাস (`-`) দিয়ে শুরু হয়।
+4. Vercel → backend project → Environment Variables → `TELEGRAM_BOT_TOKEN` আর `TELEGRAM_CHAT_ID` বসান (একাধিক chat হলে কমা দিয়ে), তারপর **Redeploy**।
+
+কখন অর্ডার "অস্বাভাবিক", সেই হিসাব আছে `src/lib/order-surge.ts`-এ। মেসেজ না এলে Vercel log-এ `[telegram]` খুঁজুন।
 
 ---
 

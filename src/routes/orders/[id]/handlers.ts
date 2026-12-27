@@ -2,6 +2,7 @@ import { getServerSession } from '../../../lib/context';
 import { prisma } from '../../../lib/prisma';
 import { recalcOrder, syncOrderStock } from "../../../lib/invoice";
 import { refreshOffers, releasePersonalOffers } from "../../../lib/offers";
+import { alertSurge } from "../../../lib/telegram";
 
 // GET order details
 export async function GET(
@@ -201,6 +202,12 @@ export async function PUT(
       // the order changed: decide its offers again (e.g. it went above or below an offer minimum)
       await refreshOffers(tx, id);
     });
+
+    // boxes the customer added to lines of this order
+    const added = afterLines
+      .map((l) => ({ productId: l.productId, quantity: l.quantity - existingItemsMap.get(l.productId)!.quantity }))
+      .filter((l) => l.quantity > 0);
+    await alertSurge(id, added);
 
     return Response.json({ message: 'Order updated successfully' });
   } catch (error) {
