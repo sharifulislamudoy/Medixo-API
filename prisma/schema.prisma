@@ -241,6 +241,7 @@ model Brand {
   name      String    @unique
   products  Product[]
   pricingRule PricingRule?
+  logo      BrandLogo?
   createdAt DateTime  @default(now())
 }
 
@@ -1063,6 +1064,28 @@ model LoginEvent {
 
   @@index([userId, createdAt])
   @@index([createdAt])
+}
+
+/// Admin settings for the built-in customer home sections (src/home/home-sections.ts).
+/// No row = the section's default settings.
+model HomeBlock {
+  /// PROFITABLE | BRAND_LEADER | SPECIAL_OFFER
+  key         String   @id
+  isVisible   Boolean  @default(true)
+  /// AUTO = filled by the section's own rule, PICK = the products in productIds, in that order
+  mode        String   @default("AUTO")
+  /// PROFITABLE + AUTO: products with at least this % off MRP
+  minDiscount Float?
+  productIds  String[] @default([])
+  updatedAt   DateTime @updatedAt
+}
+
+/// Manufacturer logo shown on the customer home page
+model BrandLogo {
+  brandId   String   @id
+  brand     Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  url       String
+  updatedAt DateTime @updatedAt
 }
 
 enum CustomerMessageKind {
