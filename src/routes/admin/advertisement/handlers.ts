@@ -1,6 +1,7 @@
 // /app/api/admin/advertisement/route.ts
 
 import { prisma } from "../../../lib/prisma";
+import { announceBanner } from "../../../lib/offer-messages";
 import { getServerSession } from '../../../lib/context';
 
 function createSlug(title: string): string {
@@ -53,5 +54,5 @@ export async function POST(req: Request) {
     },
   });
 
-  return Response.json(ad);
+  return Response.json({ ...ad, phones: ad.isVisible ? await announceBanner(ad) : null });
 }

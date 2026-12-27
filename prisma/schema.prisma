@@ -65,6 +65,9 @@ model User {
   payments               Payment[]
   notifications          Notification[]
   personalOffers         CustomerOffer[]
+  customerMessages       CustomerMessage[]
+  customerMessageSeen    CustomerMessageSeen?
+  pushSubscriptions      PushSubscription[]
   loginEvents            LoginEvent[]
   status                 UserStatus              @default(PENDING)
   createdAt              DateTime                @default(now())
@@ -983,4 +986,78 @@ model LoginEvent {
 
   @@index([userId, createdAt])
   @@index([createdAt])
+}
+
+enum CustomerMessageKind {
+  /// Website > Advertisement
+  BANNER
+  /// Website > Promotion (popup)
+  PROMOTION
+  /// a special offer for every shop
+  OFFER
+  /// a CustomerOffer given to one shop
+  PERSONAL_OFFER
+  /// Website > Notices
+  NOTICE
+}
+
+/// An offer or notice in the customers' bell (one row for everyone, not one per customer).
+/// One per published thing: showing a banner again after hiding it does not send it twice.
+model CustomerMessage {
+  id        String              @id @default(cuid())
+  kind      CustomerMessageKind
+  /// id of the advertisement / promotion / offer / notice
+  sourceId  String
+  /// empty = every customer
+  userId    String?
+  user      User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  link      String
+  imageUrl  String?
+  /// false while the source is hidden, cancelled or deleted
+  active    Boolean             @default(true)
+  createdAt DateTime            @default(now())
+
+  @@unique([kind, sourceId])
+  @@index([userId, createdAt])
+}
+
+/// When the customer last opened the bell: newer CustomerMessages are unread
+model CustomerMessageSeen {
+  userId String   @id
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  seenAt DateTime
+}
+
+/// Special notice the admin writes for all customers
+model Notice {
+  id        String    @id @default(cuid())
+  title     String
+  message   String
+  isVisible Boolean   @default(true)
+  /// hidden by itself from this moment (empty = until the admin hides it)
+  endsAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+/// A phone or browser that allowed notifications (Web Push)
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// The server's Web Push key pair, made once by itself (changing it would silence every phone)
+model PushKeys {
+  id         String @id @default("default")
+  publicKey  String
+  privateKey String
 }
