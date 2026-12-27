@@ -18,6 +18,7 @@ import {AdminOrdersController} from "./orders-admin/admin-orders.controller";
 import {SessionsReportController} from "./reports/sessions.controller";
 import {PnlReportController} from "./reports/pnl.controller";
 import {VisitsReportController} from "./reports/visits.controller";
+import {MarketersController} from "./marketers/marketers.controller";
 import {LocationsController} from "./locations/locations.controller";
 import {RealtimeController} from "./realtime.controller";
 import {ImagesController} from "./images/images.controller";
@@ -32,5 +33,5 @@ import { prisma } from "./lib/prisma";
 import { MediaController } from "./media.controller";
 @Controller("health")
 class HealthController { @Get() async health() { await prisma.$queryRaw`SELECT 1`; return {ok:true}; } }
-@Module({controllers:[SupplierAccounts,BoardController,BuyingController,SupplierInvoicesController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,PnlReportController,VisitsReportController,LocationsController,RealtimeController,CheckoutController,AdminOrdersController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
+@Module({controllers:[SupplierAccounts,BoardController,BuyingController,SupplierInvoicesController,PricingController,CatalogController,RiderController,CustomersController,NotificationsController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,PnlReportController,VisitsReportController,LocationsController,MarketersController,RealtimeController,CheckoutController,AdminOrdersController,ImagesController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
 export class AppModule {}
