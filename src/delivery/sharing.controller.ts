@@ -2,13 +2,14 @@
 // of his route's deliveries on top of his own. Only the orders the admin ticks move, one by one (OrderRider);
 // the orders keep their delivery code, so dues and profit per route do not change.
 //   GET  admin/delivery/sharing                 delivery men, and the extra codes they carry now
-//   GET  admin/delivery/sharing/orders?codeId=  the open deliveries of one code, and who has each
+//   GET  admin/delivery/sharing/orders?codeId=  today's open deliveries of one code, and who has each
 //   POST admin/delivery/sharing                 {orderIds, riderId}; riderId null = back to the route
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Post, Query, Req } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
 import { toPaisa, toTaka } from "../lib/invoice";
+import { dhakaDayStart } from "../lib/dhaka-time";
 import { authenticate } from "../transport";
 
 async function admin(req: Request) {
@@ -52,18 +53,22 @@ export class SharingController {
     });
   }
 
-  /** Still to deliver: out for delivery, and ready but not dispatched yet */
+  /** Today's deliveries still to make: out for delivery, and ready for today (or late) but not dispatched yet */
   @Get("orders")
   async orders(@Req() req: Request, @Query("codeId") codeId?: string) {
     await admin(req);
     if (!codeId) throw new BadRequestException("Select a delivery code.");
+    const tomorrow = new Date(dhakaDayStart().getTime() + 24 * 3600 * 1000);
     const [owner, orders] = await Promise.all([
       prisma.user.findFirst({ where: { role: "DELIVERY_BOY", deliveryCodeId: codeId }, select: { id: true, name: true } }),
       prisma.order.findMany({
-        where: { deliveryCodeId: codeId, status: { in: ["PROCESSING", "SHIPPED"] } },
+        where: {
+          deliveryCodeId: codeId,
+          OR: [{ status: "SHIPPED" }, { status: "PROCESSING", OR: [{ deliverySlot: null }, { deliveryDate: { lt: tomorrow } }] }],
+        },
         orderBy: [{ status: "desc" }, { customerShopName: "asc" }, { orderDate: "asc" }],
         select: {
-          id: true, invoiceNo: true, status: true, totalAmount: true, customerName: true, customerShopName: true, customerPhone: true, customerAddress: true,
+          id: true, invoiceNo: true, status: true, deliverySlot: true, totalAmount: true, customerName: true, customerShopName: true, customerPhone: true, customerAddress: true,
           _count: { select: { items: true } },
           assignedRider: { select: { rider: { select: { id: true, name: true } } } },
         },
