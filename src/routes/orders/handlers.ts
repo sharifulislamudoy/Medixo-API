@@ -5,6 +5,7 @@ import { prisma } from '../../lib/prisma';
 import { moveStock, customerLabel } from "../../lib/stock";
 import { dhakaDayStart } from "../../lib/dhaka-time";
 import { refreshOffers } from "../../lib/offers";
+import { alertNewOrder } from "../../lib/telegram";
 import { NO_OFFER, calcInvoicePaisa, cleanMoney, roundTakaPaisa, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
@@ -179,6 +180,8 @@ export async function POST(req: Request) {
       await refreshOffers(tx, newOrder.id);
       return tx.order.findUniqueOrThrow({ where: { id: newOrder.id } });
     }, { timeout: 30000 });
+
+    await alertNewOrder({ orderId: order.id, lines: orderItemsData });
 
     return Response.json(
       {
