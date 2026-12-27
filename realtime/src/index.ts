@@ -22,7 +22,7 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
 }
 
-const CHANNEL = /^(admin|suppliers|user:[A-Za-z0-9_-]{1,64})$/;
+const CHANNEL = /^(admin|suppliers|customers|user:[A-Za-z0-9_-]{1,64})$/;
 const enc = new TextEncoder();
 
 function b64url(bytes: ArrayBuffer) {

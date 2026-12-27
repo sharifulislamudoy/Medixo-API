@@ -65,6 +65,9 @@ model User {
   payments               Payment[]
   notifications          Notification[]
   personalOffers         CustomerOffer[]
+  customerMessages       CustomerMessage[]
+  customerMessageSeen    CustomerMessageSeen?
+  pushSubscriptions      PushSubscription[]
   loginEvents            LoginEvent[]
   status                 UserStatus              @default(PENDING)
   createdAt              DateTime                @default(now())
@@ -89,6 +92,30 @@ model User {
   locationRequests       LocationRequest[]       @relation("LocationRequestShop")
   /// delivery man: last position sent by the delivery app (only while the app is open)
   riderLocation          RiderLocation?
+  /// who brought this shop in (their name and phone are printed on its invoices)
+  marketer               CustomerMarketer?
+}
+
+/// Marketing people. They have no login: an admin adds them, and a shop picks one when it signs up.
+model Marketer {
+  id        String             @id @default(cuid())
+  name      String
+  phone     String             @unique
+  /// off = no longer offered at sign-up; the shops they brought keep them
+  active    Boolean            @default(true)
+  createdAt DateTime           @default(now())
+  customers CustomerMarketer[]
+}
+
+/// Which marketer a shop belongs to (none or one). Its own table, so queries on User never depend on it.
+model CustomerMarketer {
+  userId     String   @id
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  marketerId String
+  marketer   Marketer @relation(fields: [marketerId], references: [id], onDelete: Restrict)
+  createdAt  DateTime @default(now())
+
+  @@index([marketerId])
 }
 
 /// Every time a shop's pin is set or moved: who, when, from where to where.
@@ -1006,4 +1033,78 @@ model BrandLogo {
   brand     Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
   url       String
   updatedAt DateTime @updatedAt
+}
+
+enum CustomerMessageKind {
+  /// Website > Advertisement
+  BANNER
+  /// Website > Promotion (popup)
+  PROMOTION
+  /// a special offer for every shop
+  OFFER
+  /// a CustomerOffer given to one shop
+  PERSONAL_OFFER
+  /// Website > Notices
+  NOTICE
+}
+
+/// An offer or notice in the customers' bell (one row for everyone, not one per customer).
+/// One per published thing: showing a banner again after hiding it does not send it twice.
+model CustomerMessage {
+  id        String              @id @default(cuid())
+  kind      CustomerMessageKind
+  /// id of the advertisement / promotion / offer / notice
+  sourceId  String
+  /// empty = every customer
+  userId    String?
+  user      User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  link      String
+  imageUrl  String?
+  /// false while the source is hidden, cancelled or deleted
+  active    Boolean             @default(true)
+  createdAt DateTime            @default(now())
+
+  @@unique([kind, sourceId])
+  @@index([userId, createdAt])
+}
+
+/// When the customer last opened the bell: newer CustomerMessages are unread
+model CustomerMessageSeen {
+  userId String   @id
+  user   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  seenAt DateTime
+}
+
+/// Special notice the admin writes for all customers
+model Notice {
+  id        String    @id @default(cuid())
+  title     String
+  message   String
+  isVisible Boolean   @default(true)
+  /// hidden by itself from this moment (empty = until the admin hides it)
+  endsAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+/// A phone or browser that allowed notifications (Web Push)
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// The server's Web Push key pair, made once by itself (changing it would silence every phone)
+model PushKeys {
+  id         String @id @default("default")
+  publicKey  String
+  privateKey String
 }

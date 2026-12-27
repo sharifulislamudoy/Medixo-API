@@ -19,6 +19,7 @@ import { customerLabel, moveStock } from "../lib/stock";
 import { applyProcessingOffer, getAppSettings } from "../lib/offers";
 import { mergeProcessingOrders } from "../routes/admin/process-orders-by-time/handlers";
 import { normalizeBdPhone, phoneSearch } from "../lib/phone";
+import { alertNewOrder } from "../lib/telegram";
 
 const OPEN = ["PENDING", "PROCESSING", "SHIPPED"] as const;
 
@@ -128,6 +129,7 @@ export class AdminOrdersController {
       },
       { timeout: 30000 },
     );
+    await alertNewOrder({ orderId: result.orderId, lines, byAdmin: true, merged: result.merged });
     return result;
   }
 

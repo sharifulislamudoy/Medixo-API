@@ -3,9 +3,11 @@
 //   Admin:    built-in sections (profitable, brand leader, special offers)
 //                                                        GET  admin/home-blocks, PUT admin/home-blocks/:key
 //             manufacturer logos                         GET  admin/brand-logos, PUT admin/brand-logos/:brandId
+import { createHash } from "node:crypto";
 import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Put, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
+import { notifyCustomers, withdrawMessage } from "../lib/customer-messages";
 import { ifTableExists } from "../lib/missing-table";
 import { authenticate } from "../transport";
 import { BLOCK_KEYS, type Block, type BlockKey, buildSections, categoryCounts, DEFAULT_MIN_DISCOUNT, discountOf, type HomeProduct, type Sales } from "./home-sections";
@@ -64,6 +66,24 @@ const readProducts = (): Promise<HomeProduct[]> =>
     select: { id: true, category: true, brandId: true, genericId: true, mrp: true, sellPrice: true, availability: true, createdAt: true },
   });
 
+/** Special offers the admin picked: customers get one notification when products are added */
+async function announceOffers(before: Block, now: Block) {
+  // one message per list of products, so saving the same list again does not send it again
+  const live = (b: Block) => (b.isVisible && b.mode === "PICK" ? b.productIds : []);
+  const id = (ids: string[]) => `home-offers-${createHash("sha256").update([...ids].sort().join()).digest("hex").slice(0, 24)}`;
+  const [old, ids] = [live(before), live(now)];
+  if (id(old) === id(ids)) return;
+  const added = ids.filter((x) => !old.includes(x));
+  // products only taken away: the message customers already have stays
+  if (ids.length && !added.length) return;
+  if (old.length) await withdrawMessage("OFFER", id(old));
+  if (!added.length) return;
+  const names = (await prisma.product.findMany({ where: { ...VISIBLE, id: { in: added } }, select: { name: true }, take: 3 })).map((p) => p.name);
+  if (!names.length) return;
+  const more = added.length - names.length;
+  await notifyCustomers({ kind: "OFFER", sourceId: id(ids), title: "New special offers", body: names.join(", ") + (more > 0 ? ` and ${more} more` : ""), link: "/#SPECIAL_OFFER" });
+}
+
 @Controller()
 export class HomeController {
   @Get("home")
@@ -116,7 +136,10 @@ export class HomeController {
     if (productIds.length > 100) throw new BadRequestException("Pick at most 100 products.");
     if (b.mode === "PICK" && !productIds.length) throw new BadRequestException("Pick at least one product, or hide the section.");
     const data = { isVisible: b.isVisible, mode: b.mode, minDiscount, productIds };
-    return prisma.homeBlock.upsert({ where: { key }, update: data, create: { key, ...data } });
+    const before = (await readBlocks()).find((x) => x.key === key)!;
+    const saved = await prisma.homeBlock.upsert({ where: { key }, update: data, create: { key, ...data } });
+    if (key === "SPECIAL_OFFER") await announceOffers(before, { ...before, ...data, mode: b.mode });
+    return saved;
   }
 
   @Get("admin/brand-logos")

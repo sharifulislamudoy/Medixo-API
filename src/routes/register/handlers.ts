@@ -2,11 +2,12 @@ import { prisma } from "../../lib/prisma";
 import bcrypt from "bcryptjs";
 import { PHONE_ERROR, normalizeBdPhone } from "../../lib/phone";
 import { passwordError } from "../../lib/password";
+import { MarketerError, checkMarketer } from "../../lib/marketers";
 import { GeoError, cleanPoint, setShopLocation } from "../../lib/geo";
 
 export async function POST(req: Request) {
   try {
-    const { name, email, phone: rawPhone, password, address, shopName, role, deliveryCodeId, location } = await req.json();
+    const { name, email, phone: rawPhone, password, address, shopName, role, deliveryCodeId, location, marketerId } = await req.json();
 
     const pwError = passwordError(password);
     if (pwError) return Response.json({ error: pwError }, { status: 400 });
@@ -50,6 +51,14 @@ export async function POST(req: Request) {
         throw e;
       }
     }
+    // who brought the shop in (optional)
+    let marketer: string | null = null;
+    try {
+      marketer = await checkMarketer(marketerId);
+    } catch (e) {
+      if (e instanceof MarketerError) return Response.json({ error: e.message }, { status: 400 });
+      throw e;
+    }
     const hashedPassword = await bcrypt.hash(password, 10);
 
     // Create user (and the pin's first history line)
@@ -66,6 +75,7 @@ export async function POST(req: Request) {
         deliveryCode: { connect: { id: deliveryCodeId } },
       },
       });
+      if (marketer) await tx.customerMarketer.create({ data: { userId: created.id, marketerId: marketer } });
       if (pin) await setShopLocation(tx, created.id, pin, "SIGNUP", created.id, "Taken at sign-up");
       return created;
     });
