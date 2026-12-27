@@ -62,6 +62,7 @@ export const routeControllers = [
   endpoint("GET", "admin/advertisement", "ADMIN", handler0.GET),
   endpoint("POST", "admin/advertisement", "ADMIN", handler0.POST),
   endpoint("GET", "admin/delivery-boy/earnings", "ADMIN", handler2.GET),
+  endpoint("PUT", "admin/delivery-boy/earnings", "ADMIN", handler2.PUT),
   endpoint("GET", "admin/delivery-shipment", "ADMIN", handler3.GET),
   endpoint("GET", "admin/delivery/delivery-boys", "ADMIN", handler7.GET),
   endpoint("GET", "public/delivery-codes", "PUBLIC", handler8.publicCodes),
