@@ -1,17 +1,31 @@
 // src/checkout/checkout.controller.ts — what the shop will pay, shown on the checkout page before ordering
 //   POST me/checkout/preview {items:[{id, quantity}]}
+//   GET  me/checkout/delivery   the delivery address and the days / slots the shop can choose
 // Uses the same offer rules as processing (decideOffers) and the same invoice maths (calcInvoicePaisa),
 // so the numbers match the invoice. Only this bag is counted: other orders of today are added together
 // when we process them, which can only keep or raise the discount.
-import { BadRequestException, Body, Controller, ForbiddenException, Post, Req } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 import { calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../lib/invoice";
 import { decideOffers, getAppSettings } from "../lib/offers";
+import { cutoffPassed, deliveryOptions } from "../lib/delivery-slot";
 
 @Controller("me/checkout")
 export class CheckoutController {
+  @Get("delivery")
+  async delivery(@Req() req: Request) {
+    const u = await authenticate(req);
+    if (u.role !== "SHOP_OWNER") throw new ForbiddenException();
+    const [user, settings] = await Promise.all([
+      prisma.user.findUniqueOrThrow({ where: { id: u.id }, select: { name: true, shopName: true, phone: true, address: true } }),
+      prisma.siteSettings.findFirst(),
+    ]);
+    const now = new Date();
+    return { address: user, days: deliveryOptions(now, cutoffPassed(now, settings).passed) };
+  }
+
   @Post("preview")
   async preview(@Req() req: Request, @Body() b: { items?: unknown }) {
     const u = await authenticate(req);
