@@ -104,7 +104,7 @@ export function buildSections(products: HomeProduct[], sales: Sales, purchased: 
     category("OTC", "Over the Counter (OTC)"),
     { key: "SPECIAL_OFFER", title: "Special Offers", href: null, ids: !offers.isVisible ? [] : offers.mode === "PICK" ? picked(offers) : autoOffers() },
     category("HERBAL"),
-    { key: "PURCHASED", title: "Your Purchased Products", href: "/reorder", ids: purchased.filter((id) => visible.has(id)).slice(0, SECTION_SIZE) },
+    { key: "PURCHASED", title: "Your Purchased Products", href: "/history", ids: purchased.filter((id) => visible.has(id)).slice(0, SECTION_SIZE) },
     category("SOAP_SHAMPOO"),
     ...CATEGORY_ORDER.filter((c) => !placed.includes(c)).map((c) => category(c)),
     category("SURGICAL"),
