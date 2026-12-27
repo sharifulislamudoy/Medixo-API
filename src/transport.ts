@@ -10,18 +10,20 @@ export const lifetime = 7 * 24 * 60 * 60 * 1000;
 export async function authenticate(req: Incoming) {
   const value = req.headers.authorization;
   if (!value?.startsWith("Bearer ")) throw new UnauthorizedException();
-  const record = await prisma.session.findUnique({
-    where: { token: digest(value.slice(7)) },
-    select: { createdAt: true, user: { select: { id:true, name:true, email:true, phone:true, shopName:true, role:true, status:true, deliveryCodeId:true } } }
-  });
+  // One query with a join: this runs before every request (Prisma's nested select would send two)
+  const [record] = await prisma.$queryRaw<({ sessionCreatedAt: Date; phone: string; shopName: string | null; status: string } & Actor)[]>`
+    SELECT s."createdAt" AS "sessionCreatedAt", u.id, u.name, u.email, u.phone, u."shopName", u.role::text AS role, u.status::text AS status, u."deliveryCodeId"
+    FROM "Session" s JOIN "User" u ON u.id = s."userId"
+    WHERE s.token = ${digest(value.slice(7))}`;
   if (!record) {
     // signed in on another device since → say so, so the app can explain why it signed out
     const ended = await prisma.loginEvent.findUnique({ where: { tokenDigest: digest(value.slice(7)) }, select: { endReason: true } });
     throw new UnauthorizedException(ended?.endReason === "OTHER_DEVICE" ? "SIGNED_IN_ELSEWHERE" : undefined);
   }
-  if (record.createdAt.getTime() + lifetime <= Date.now() || record.user.status !== "APPROVED")
+  const { sessionCreatedAt, ...user } = record;
+  if (sessionCreatedAt.getTime() + lifetime <= Date.now() || user.status !== "APPROVED")
     throw new UnauthorizedException();
-  return record.user;
+  return user;
 }
 // Register the existing HTTP contracts as Nest controllers. Access is enforced before every handler.
 type Handler = (request: Request, context: {params: Promise<any>}) => Promise<Response>;
