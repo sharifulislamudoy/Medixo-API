@@ -23,6 +23,14 @@ async function updateAccount(id:string, status?:UserStatus, deliveryCodeId?:stri
     const assigned=deliveryCodeId===undefined?user.deliveryCodeId:deliveryCodeId;
     if(!assigned && (status==="APPROVED" || user.role==="SHOP_OWNER" && deliveryCodeId===null))
       return invalid("Assign a delivery code first.");
+    // What a delivery man already finished stays his (earnings, history) when his code changes: orders
+    // finished before OrderRider existed are his only through the code, so write his name on them first.
+    if(user.role==="DELIVERY_BOY" && user.deliveryCodeId && deliveryCodeId!==undefined && deliveryCodeId!==user.deliveryCodeId)
+      await tx.$executeRaw`
+        INSERT INTO "OrderRider" ("orderId","riderId","updatedAt")
+        SELECT id, ${id}, NOW() FROM "Order"
+        WHERE "deliveryCodeId"=${user.deliveryCodeId} AND status IN ('DELIVERED','RETURNED')
+        ON CONFLICT ("orderId") DO NOTHING`;
     await tx.user.update({where:{id},data:{status,deliveryCodeId}});
     // Open orders follow the customer's current code (shipped orders stay with their delivery partner).
     if(user.role==="SHOP_OWNER" && deliveryCodeId)

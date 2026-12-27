@@ -468,7 +468,7 @@ model OrderRider {
   @@index([riderId])
 }
 
-/// A delivery man's monthly target and the % he earns on what he delivers above it.
+/// A delivery man's base salary, monthly target and the % he earns on what he delivers above it.
 /// One row per change: it counts from its month until the next row, so past months never move.
 model DeliveryPay {
   id          String   @id @default(cuid())
@@ -480,6 +480,8 @@ model DeliveryPay {
   target      Float
   /// 1 = 1%
   percent     Float
+  /// taka a month
+  baseSalary  Float    @default(6000)
   updatedById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
