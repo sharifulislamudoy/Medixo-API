@@ -5,7 +5,7 @@
 //   Browser ── opens  wss://<worker>/connect?ticket=… ──▶ Cloudflare (one room per channel)
 //   API     ── after a change: POST <worker>/publish ──▶ Cloudflare ──▶ every open tab in that room
 //
-// Channels: "user:<id>" (a shop's bell), "admin" (live map, Buying page), "suppliers" (/supplier).
+// Channels: "user:<id>" (a shop's bell), "customers" (offers and notices for every shop), "admin" (live map, Buying page), "suppliers" (/supplier).
 // The browser only gets a "something changed" message; it then reloads from the API as before, so
 // the API stays the only source of numbers. If the worker is not set up (REALTIME_URL empty) or
 // down, nothing breaks: every page also re-checks on a timer.
