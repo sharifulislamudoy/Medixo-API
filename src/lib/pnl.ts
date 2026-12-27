@@ -4,8 +4,8 @@
 // is exactly the sum of its rows.
 //
 // What counts where (all days are Bangladesh days):
-//   Orders placed      orders whose order date is in the period (any status): ordered value (price × qty)
-//                      and payable (their invoice totals, offers included — what the customer sees)
+//   Orders placed      orders whose order date is in the period, cancelled ones left out: ordered value
+//                      (price × qty) and payable (their invoice totals, offers included — what the customer sees)
 //   Delivered (sale)   DELIVERED / RETURNED orders whose delivery date is in the period.
 //                      Each line is split into what happened to its boxes (see lib/invoice.ts):
 //                        kept          the shop kept and pays for them        → sale
@@ -22,6 +22,9 @@
 //   Profit             net sale − cost of sale  (negative = loss)
 //   Cancelled          CANCELLED orders whose order date is in the period, at the ordered price
 //   Purchased          supplier receipts (procurement boards, incl. exchanges) + manual purchases in the period
+//                      = goods received − goods sent back to suppliers (purchase return)
+//   Actual sale        what shops really paid for: net sale − dues left + older dues paid (lib/money-flow.ts).
+//                      Only without a route filter: a payment belongs to a shop, not to a route.
 //   Collected          payments recorded in the period (cash + bank)
 //   Open orders        placed in the period, not delivered yet: expected sale, discount, cost and profit
 //                      (counted as sale only once delivered)
@@ -29,6 +32,7 @@ import { prisma } from "./prisma";
 import { calcInvoicePaisa, keptQty, termsOf, toPaisa, toTaka } from "./invoice";
 import { dueByCustomer } from "./payments";
 import { dhakaDayKey } from "./dhaka-time";
+import { moneyFlow } from "./money-flow";
 
 const OFFSET = 6 * 3600e3;
 const DAY = 864e5;
@@ -91,6 +95,9 @@ const dayZero = () => ({
   lossFromProducts: 0, returns: 0, missing: 0, short: 0, cancelled: 0, cancelledCount: 0, purchased: 0, collected: 0,
 });
 
+/** one line of "profit by customer / category / company" */
+const groupZero = () => ({ qty: 0, sale: 0, discount: 0, net: 0, cost: 0, profit: 0, returns: 0, estimated: false });
+
 /** routeQ: a delivery route id to see only that route's orders ("none" = orders without a route) */
 export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string, routeQ?: string) {
   const { from, to, days } = pnlPeriod(fromQ, toQ, daysQ);
@@ -141,7 +148,7 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
   const [products, codes] = await Promise.all([
     prisma.product.findMany({
       where: { id: { in: [...productIds] } },
-      select: { id: true, name: true, sku: true, costPrice: true, avgCost: true, generic: { select: { name: true } }, brand: { select: { name: true } } },
+      select: { id: true, name: true, sku: true, category: true, costPrice: true, avgCost: true, generic: { select: { name: true } }, brand: { select: { name: true } } },
     }),
     prisma.deliveryCode.findMany({ select: { id: true, code: true, areas: { select: { name: true } } } }),
   ]);
@@ -171,12 +178,20 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
     return a;
   };
 
+  type ShopAcc = ReturnType<typeof groupZero> & { orders: number; ordersPayable: number; delivered: number };
+  const C = new Map<string, ShopAcc>();
+  const shop = (id: string) => {
+    let a = C.get(id);
+    if (!a) C.set(id, (a = { ...groupZero(), orders: 0, ordersPayable: 0, delivered: 0 }));
+    return a;
+  };
+
   const T = {
     ordersCount: 0, ordersValue: 0, ordersPayable: 0, shopsOrdered: new Set<string>(),
     deliveredCount: 0, returnedOrders: 0,
     kept: 0, offer: 0, personalOrder: 0, monthly: 0, personal: 0, round: 0, net: 0, cost: 0, costEstimated: 0,
     returned: 0, fault: 0, missing: 0, short: 0, cancelled: 0, cancelledCount: 0,
-    purchased: 0, purchasedQty: 0, collected: 0, collectedCash: 0, collectedBank: 0,
+    purchased: 0, purchasedQty: 0, purchaseReturn: 0, collected: 0, collectedCash: 0, collectedBank: 0,
     gross: 0, // ordered value of delivered/returned orders (kept + every lost part)
     openOrders: 0, openSale: 0, openDiscount: 0, openRound: 0, openNet: 0, openCost: 0,
   };
@@ -187,6 +202,17 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
     const d = day(o.orderDate);
     // what the shop pays for it (offers and rounding included): the same number the customer sees
     const payable = toPaisa(o.totalAmount);
+    if (o.status === "CANCELLED") {
+      T.cancelled += value;
+      T.cancelledCount++;
+      if (d) { d.cancelled += value; d.cancelledCount++; }
+      for (const l of o.items) {
+        const p = prod(l.productId);
+        p.cancelledQty += l.quantity;
+        p.cancelled += toPaisa(l.price) * l.quantity;
+      }
+      continue; // a cancelled order is not an order placed
+    }
     T.ordersCount++;
     T.ordersValue += value;
     T.ordersPayable += payable;
@@ -202,16 +228,9 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
       p.orderedQty += l.quantity;
       p.ordered += toPaisa(l.price) * l.quantity;
     }
-    if (o.status === "CANCELLED") {
-      T.cancelled += value;
-      T.cancelledCount++;
-      if (d) { d.cancelled += value; d.cancelledCount++; }
-      for (const l of o.items) {
-        const p = prod(l.productId);
-        p.cancelledQty += l.quantity;
-        p.cancelled += toPaisa(l.price) * l.quantity;
-      }
-    }
+    const sh = shop(o.userId);
+    sh.orders++;
+    sh.ordersPayable += payable;
   }
 
   // ---- deliveries (by delivery date)
@@ -236,6 +255,11 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
     ar.net += total;
     if (d) { d.net += total; d.discount += inv.discount; d.sale += inv.billed; }
     let orderProfit = round;
+    const sh = shop(o.userId);
+    if (o.status === "DELIVERED") sh.delivered++;
+    sh.sale += inv.billed;
+    sh.discount += inv.discount;
+    sh.net += total;
     o.items.forEach((l, i) => {
       const price = toPaisa(l.price);
       const kept = keptQty(l);
@@ -261,6 +285,10 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
       T.missing += price * l.missingQuantity;
       T.short += price * l.shortQuantity;
       ar.returns += price * (l.returnedQuantity + l.faultReturnQuantity);
+      sh.qty += kept;
+      sh.cost += cost;
+      sh.returns += price * (l.returnedQuantity + l.faultReturnQuantity);
+      if (fixed.estimated && kept) sh.estimated = true;
       const lineProfit = net - cost;
       orderProfit += lineProfit;
       if (d) {
@@ -272,6 +300,7 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
       }
     });
     ar.profit += orderProfit;
+    sh.profit += orderProfit;
     if (d) d.profit += orderProfit;
   }
 
@@ -315,6 +344,7 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
     const p = prod(r.productId);
     p.purchasedQty += r.quantity; p.purchased += amt;
     T.purchased += amt; T.purchasedQty += r.quantity;
+    if (amt < 0) T.purchaseReturn -= amt;
     const d = day(r.createdAt);
     if (d) d.purchased += amt;
   }
@@ -360,6 +390,8 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
     dueTotal += toPaisa(v);
   }
 
+  const flow = routeQ ? null : await moneyFlow(days[0], to);
+
   // ---- shape the answer (taka)
   const t = toTaka;
   const profit = T.net - T.cost;
@@ -374,6 +406,7 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
         sku: info?.sku ?? null,
         generic: info?.generic?.name ?? null,
         brand: info?.brand?.name ?? null,
+        category: info?.category ?? null,
         orderedQty: a.orderedQty, ordered: t(a.ordered),
         soldQty: a.keptQty, sale: t(a.kept),
         offerDiscount: t(a.offer), personalOrderDiscount: t(a.personalOrder), monthlyDiscount: t(a.monthly), personalDiscount: t(a.personal),
@@ -396,6 +429,46 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
       };
     })
     .sort((x, y) => y.netSale - x.netSale || x.name.localeCompare(y.name));
+
+  // ---- by category and by company: the product rows added up
+  const groupBy = (keyOf: (productId: string) => string | null) => {
+    const G = new Map<string | null, ReturnType<typeof groupZero> & { products: number }>();
+    for (const [id, a] of P) {
+      if (!a.keptQty && !a.returned && !a.fault) continue;
+      const k = keyOf(id);
+      let g = G.get(k);
+      if (!g) G.set(k, (g = { ...groupZero(), products: 0 }));
+      g.products++;
+      g.qty += a.keptQty;
+      g.sale += a.kept;
+      g.discount += a.offer + a.personalOrder + a.monthly + a.personal;
+      g.net += a.net;
+      g.cost += a.cost;
+      g.profit += a.net - a.cost;
+      g.returns += a.returned + a.fault;
+      if (a.estimatedQty > 0) g.estimated = true;
+    }
+    return [...G.entries()].map(([name, g]) => ({ name, products: g.products, ...groupOut(g) })).sort((x, y) => y.profit - x.profit);
+  };
+  const groupOut = (g: ReturnType<typeof groupZero>) => ({
+    qty: g.qty, sale: t(g.sale), discount: t(g.discount), netSale: t(g.net), cost: t(g.cost), profit: t(g.profit),
+    margin: g.net ? Math.round((g.profit / g.net) * 1000) / 10 : null,
+    returns: t(g.returns), costEstimated: g.estimated,
+  });
+  const people = await prisma.user.findMany({ where: { id: { in: [...C.keys()] } }, select: { id: true, name: true, shopName: true, phone: true } });
+  const personById = new Map(people.map((u) => [u.id, u]));
+  const customers = [...C.entries()]
+    .map(([userId, a]) => {
+      const u = personById.get(userId);
+      return {
+        userId, name: u?.name ?? "", shopName: u?.shopName ?? null, phone: u?.phone ?? "",
+        orders: a.orders, ordersPayable: t(a.ordersPayable), deliveredOrders: a.delivered,
+        ...groupOut(a),
+        /** what the shop owes now (below 0 = paid in advance) */
+        dueNow: dues.get(userId) ?? 0,
+      };
+    })
+    .sort((x, y) => y.profit - x.profit);
 
   const codeById = new Map(codes.map((c) => [c.id, c]));
   const areaKeys = new Set([...A.keys(), ...dueByRoute.keys()]);
@@ -456,6 +529,13 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
       lostSale: t(T.returned + T.fault + T.missing + T.short + T.cancelled),
       purchased: t(T.purchased),
       purchasedQty: T.purchasedQty,
+      purchaseIn: t(T.purchased + T.purchaseReturn),
+      purchaseReturn: t(T.purchaseReturn),
+      // null with a route filter (payments are not tied to a route)
+      actualSale: flow && t(flow.actualSale),
+      dueAdded: flow && t(flow.dueAdded),
+      dueCollected: flow && t(flow.dueCollected),
+      advanceChange: flow && t(flow.advanceChange),
       collected: t(T.collected),
       collectedCash: t(T.collectedCash),
       collectedBank: t(T.collectedBank),
@@ -489,8 +569,12 @@ export async function profitAndLoss(fromQ?: string, toQ?: string, daysQ?: string
       cancelledOrders: d.cancelledCount,
       purchased: t(d.purchased),
       collected: t(d.collected),
+      actualSale: flow && t(flow.daily.get(date) ?? 0),
     })),
     products: productRows,
+    customers,
+    categories: groupBy((id) => productById.get(id)?.category ?? null),
+    companies: groupBy((id) => productById.get(id)?.brand?.name ?? null),
     areas,
   };
 }
