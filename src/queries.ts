@@ -1,3 +1,4 @@
+import { mineWhere } from "./lib/rider-orders";
 import { prisma } from "./lib/prisma";
 import type { Actor } from "./lib/context";
 import { startOfToday, endOfToday } from "date-fns";
@@ -197,16 +198,17 @@ export async function readPublicDeliveryBoyLeaderboardUserFindmany(actor: Actor)
   });
 }
 
+/** Delivered orders per delivery man (deliveryCodeId = his own code; an order given to him counts for him) */
 export async function readPublicDeliveryBoyLeaderboardOrderGroupby(actor: Actor) {
-  return prisma.order.groupBy({
-    by: ["deliveryCodeId"],
-    where: {
-      status: "DELIVERED",
-      deliveryCodeId: { not: null },
-    },
-    _count: { id: true },
-    _sum: { totalAmount: true },
-  });
+  const rows = await prisma.$queryRaw<{ deliveryCodeId: string; count: number; total: number }[]>`
+    SELECT u."deliveryCodeId", COUNT(*)::int AS count, SUM(o."totalAmount")::float8 AS total
+    FROM "Order" o
+    LEFT JOIN "OrderRider" r ON r."orderId" = o.id
+    JOIN "User" u ON u.role = 'DELIVERY_BOY'
+      AND (u.id = r."riderId" OR (r."riderId" IS NULL AND u."deliveryCodeId" = o."deliveryCodeId"))
+    WHERE o.status = 'DELIVERED' AND u."deliveryCodeId" IS NOT NULL
+    GROUP BY u."deliveryCodeId"`;
+  return rows.map((r) => ({ deliveryCodeId: r.deliveryCodeId, _count: { id: r.count }, _sum: { totalAmount: r.total } }));
 }
 
 export async function readPublicOrdersUserFindunique(actor: Actor) {
@@ -223,7 +225,7 @@ export async function readPublicOrdersUserFindunique(actor: Actor) {
 export async function readPublicOrdersOrderFindmany(actor: Actor) {
   return prisma.order.findMany({
     where: {
-      deliveryCodeId: actor.deliveryCodeId!,
+      AND: [mineWhere(actor)],
       status: "SHIPPED",
     },
     orderBy: { orderDate: "desc" },
@@ -250,7 +252,7 @@ export async function readPublicCashUserFindunique(actor: Actor) {
 export async function readPublicCashOrderFindmany(actor: Actor) {
   return prisma.order.findMany({
     where: {
-      deliveryCodeId: actor.deliveryCodeId!,
+      AND: [mineWhere(actor)],
       updatedAt: {
         gte: startOfToday(),
         lte: endOfToday(),
@@ -282,7 +284,7 @@ export async function readPublicDeliveryBoyHistoryUserFindunique(actor: Actor) {
 export async function readPublicDeliveryBoyHistoryOrderFindmany(actor: Actor) {
   return prisma.order.findMany({
     where: {
-      deliveryCodeId: actor.deliveryCodeId!,
+      AND: [mineWhere(actor)],
       status: { in: ["DELIVERED", "RETURNED"] },
     },
     include: {
@@ -305,7 +307,7 @@ export async function readPublicOrdersIdUserFindunique(actor: Actor) {
 
 export async function readPublicOrdersIdOrderFindunique(id: string, actor: Actor) {
   return prisma.order.findUnique({
-    where: { id, deliveryCodeId: actor.deliveryCodeId! },
+    where: { id, AND: [mineWhere(actor)] },
     include: {
       items: {
         include: {
@@ -325,7 +327,7 @@ export async function readPublicOrdersIdReturnUserFindunique(actor: Actor) {
 
 export async function readPublicOrdersIdReturnOrderFindunique(id: string, actor: Actor) {
   return prisma.order.findUnique({
-    where: { id, deliveryCodeId: actor.deliveryCodeId! },
+    where: { id, AND: [mineWhere(actor)] },
     include: {
       items: {
         include: {
@@ -338,7 +340,7 @@ export async function readPublicOrdersIdReturnOrderFindunique(id: string, actor:
 
 export async function readPublicOrdersIdMissingOrderFindunique(id: string, actor: Actor) {
   return prisma.order.findUnique({
-    where: { id, deliveryCodeId: actor.deliveryCodeId! },
+    where: { id, AND: [mineWhere(actor)] },
     include: {
       items: {
         include: {

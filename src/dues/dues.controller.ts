@@ -123,6 +123,7 @@ export class DuesController {
       select: {
         id: true, invoiceNo: true, userId: true, totalAmount: true, deliveredAt: true, customerShopName: true, customerName: true, customerPhone: true,
         deliveryCode: { select: { code: true } },
+        assignedRider: { select: { rider: { select: { name: true } } } },
         payments: { where: { recordedById: null }, select: { amount: true } },
       },
     });
@@ -142,7 +143,7 @@ export class DuesController {
         shop,
         phone: o.customerPhone,
         route: o.deliveryCode?.code ?? null,
-        rider: o.deliveryCode ? riderOf.get(o.deliveryCode.code) ?? null : null,
+        rider: o.assignedRider?.rider.name ?? (o.deliveryCode ? riderOf.get(o.deliveryCode.code) ?? null : null),
         total: o.totalAmount,
         atDoor: toTaka(o.payments.reduce((s, p) => s + toPaisa(p.amount), 0)),
         paid,

@@ -1,95 +1,35 @@
-import { getServerSession } from '../../../../lib/context';
-import { dhakaMonthKey, dhakaMonthRange } from "../../../../lib/dhaka-time";
+import { getServerSession } from "../../../../lib/context";
+import { dhakaMonthKey } from "../../../../lib/dhaka-time";
 import { prisma } from "../../../../lib/prisma";
+import { monthEarnings } from "../../../../lib/rider-pay";
+
+const isMonth = (v: unknown): v is string => typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
 
 export async function GET(req: Request) {
-  const session = await getServerSession();
-  if (!session || session.user.role !== "ADMIN") {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const month = new URL(req.url).searchParams.get("month") || dhakaMonthKey(new Date());
+  if (!isMonth(month)) return Response.json({ error: "Month must look like 2026-12" }, { status: 400 });
+  return Response.json({ results: await monthEarnings(month), month });
+}
 
-  const { searchParams } = new URL(req.url);
-  let month = searchParams.get("month");
-  // months are Dhaka calendar months (the server may run in UTC, e.g. on Vercel)
-  if (!month) month = dhakaMonthKey(new Date());
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return Response.json({ error: "Month must look like 2026-12" }, { status: 400 });
-  const range = dhakaMonthRange(month);
-  const startDate = range.start;
-  const endDate = new Date(range.end.getTime() - 1);
-
-  const deliveryBoys = await prisma.user.findMany({
-    where: { role: "DELIVERY_BOY" },
-    include: { deliveryCode: true },
-    orderBy: { name: "asc" },
+/** PUT {riderId, month, target, percent}: counts from that month until the next change */
+export async function PUT(req: Request) {
+  const b = await req.json();
+  const bad = (error: string) => Response.json({ error }, { status: 400 });
+  if (!isMonth(b?.month)) return bad("Month must look like 2026-12");
+  const { month, target, percent } = b;
+  if (typeof target !== "number" || !Number.isFinite(target) || target < 0 || target > 1e9) return bad("Target must be 0 or more.");
+  if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) return bad("Percentage must be from 0 to 100.");
+  const rider = typeof b.riderId === "string" ? await prisma.user.findUnique({ where: { id: b.riderId }, select: { role: true } }) : null;
+  if (rider?.role !== "DELIVERY_BOY") return Response.json({ error: "Delivery man not found." }, { status: 404 });
+  const data = {
+    target: Math.round(target * 100) / 100,
+    percent: Math.round(percent * 1000) / 1000,
+    updatedById: (await getServerSession())!.user.id,
+  };
+  await prisma.deliveryPay.upsert({
+    where: { riderId_month: { riderId: b.riderId, month } },
+    update: data,
+    create: { riderId: b.riderId, month, ...data },
   });
-
-  const results = [];
-
-  for (const boy of deliveryBoys) {
-    if (!boy.deliveryCodeId) {
-      results.push({
-        userId: boy.id,
-        name: boy.name,
-        vehicle: boy.vehicle || "—",
-        deliveryCode: null,
-        totalDeliveredValue: 0,
-        deliveryCount: 0,
-        perDeliveryBonus: 0,
-        baseSalary: 6000,
-        thresholdBonus: 0,
-        totalEarnings: 6000,
-      });
-      continue;
-    }
-
-    const orders = await prisma.order.findMany({
-      where: {
-        deliveryCodeId: boy.deliveryCodeId,
-        status: "DELIVERED",
-        orderDate: {
-          gte: startDate,
-          lte: endDate,
-        },
-      },
-      include: {
-        items: {
-          where: { returnedQuantity: { gt: 0 } },
-          select: { returnedQuantity: true, price: true },
-        },
-      },
-    });
-
-    let totalDeliveredValue = 0;
-    const deliveryCount = orders.length;
-
-    for (const order of orders) {
-      // totalAmount is already what the customer pays (returns, missing and offer taken out)
-      totalDeliveredValue += order.totalAmount;
-    }
-
-    // 🔁 Fixed: case‑insensitive vehicle check
-    let perDeliveryRate = 0;
-    const vehicle = boy.vehicle?.toLowerCase();
-    if (vehicle === "bike") perDeliveryRate = 10;
-    else if (vehicle === "cycle") perDeliveryRate = 5;
-
-    const perDeliveryBonus = deliveryCount * perDeliveryRate;
-    const thresholdBonus = totalDeliveredValue >= 1_200_000 ? 1000 : 0;
-    const totalEarnings = 6000 + perDeliveryBonus + thresholdBonus;
-
-    results.push({
-      userId: boy.id,
-      name: boy.name,
-      vehicle: boy.vehicle || "—",
-      deliveryCode: boy.deliveryCode?.code || "—",
-      totalDeliveredValue,
-      deliveryCount,
-      perDeliveryBonus,
-      baseSalary: 6000,
-      thresholdBonus,
-      totalEarnings,
-    });
-  }
-
-  return Response.json({ results, month });
+  return Response.json({ ok: true });
 }

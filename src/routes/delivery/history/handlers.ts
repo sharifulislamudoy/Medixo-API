@@ -1,4 +1,5 @@
 import { getServerSession } from '../../../lib/context';
+import { mineWhere } from "../../../lib/rider-orders";
 import { prisma } from "../../../lib/prisma";
 
 export async function GET() {
@@ -11,17 +12,17 @@ export async function GET() {
     // Get delivery boy's assigned delivery code
     const deliveryBoy = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { deliveryCodeId: true },
+      select: { id: true, deliveryCodeId: true },
     });
 
-    if (!deliveryBoy?.deliveryCodeId) {
+    if (!deliveryBoy) {
       return Response.json([]); // No history
     }
 
     // Fetch all orders that belong to this delivery boy and are in a final state
     const orders = await prisma.order.findMany({
       where: {
-        deliveryCodeId: deliveryBoy.deliveryCodeId,
+        AND: [mineWhere(deliveryBoy)],
         status: { in: ["DELIVERED", "RETURNED"] },
       },
       include: {

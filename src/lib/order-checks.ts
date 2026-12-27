@@ -4,7 +4,7 @@
 //    a shop may have ordered the same thing twice by mistake.
 //      DUPLICATE_ORDER  two orders with exactly the same products and quantities
 //      REPEATED         the same product in two or more orders (SAME_QTY when the quantity is equal too)
-//    Only orders that will be merged are compared (this run's pending orders + the shop's processing orders).
+//    Only orders that will be merged are compared: same delivery day and slot (this run's pending orders + the shop's processing orders).
 //    A pair the admin already kept is not shown again; a new order is.
 //
 // 2) Before PROCESSING → SHIPPED (dispatch): orders whose payable is below the minimum delivery amount
@@ -12,6 +12,7 @@
 import type { Prisma } from "@prisma/client";
 import { syncOrderStock, recalcOrder, toPaisa } from "./invoice";
 import { refreshOffers, releasePersonalOffers } from "./offers";
+import { EVERY_ORDER, runWhere, splitByDelivery, type DeliveryRun } from "./delivery-slot";
 
 type Tx = Prisma.TransactionClient;
 
@@ -20,6 +21,8 @@ const orderSelect = {
   userId: true,
   invoiceNo: true,
   orderDate: true,
+  deliveryDate: true,
+  deliverySlot: true,
   status: true,
   totalAmount: true,
   duplicateReviewed: true,
@@ -34,6 +37,8 @@ export type ReviewOrder = {
   id: string;
   invoiceNo: string;
   orderDate: Date;
+  deliveryDate: Date;
+  deliverySlot: string | null;
   status: string;
   total: number;
   /** invoice no of the order this one is an exact copy of */
@@ -54,12 +59,13 @@ const signature = (items: { productId: string; quantity: number }[]) => {
 };
 
 /** Shops whose orders (about to be merged) look like a mistake. Empty = nothing to confirm. */
-export async function findDuplicateGroups(tx: Tx, cutoff: Date): Promise<ReviewGroup[]> {
-  const pending = await tx.order.findMany({ where: { status: "PENDING", orderDate: { lte: cutoff } }, select: { userId: true } });
+export async function findDuplicateGroups(tx: Tx, cutoff: Date, run: DeliveryRun = EVERY_ORDER): Promise<ReviewGroup[]> {
+  const pendingWhere = { status: "PENDING" as const, orderDate: { lte: cutoff }, ...runWhere(run) };
+  const pending = await tx.order.findMany({ where: pendingWhere, select: { userId: true } });
   const users = [...new Set(pending.map((o) => o.userId))];
   if (!users.length) return [];
   const orders = await tx.order.findMany({
-    where: { userId: { in: users }, OR: [{ status: "PENDING", orderDate: { lte: cutoff } }, { status: "PROCESSING" }] },
+    where: { userId: { in: users }, OR: [pendingWhere, { status: "PROCESSING" }] },
     select: orderSelect,
     orderBy: { orderDate: "asc" },
   });
@@ -67,7 +73,7 @@ export async function findDuplicateGroups(tx: Tx, cutoff: Date): Promise<ReviewG
   for (const o of orders) byUser.set(o.userId, [...(byUser.get(o.userId) ?? []), o]);
 
   const groups: ReviewGroup[] = [];
-  for (const [userId, list] of byUser) {
+  for (const [userId, list] of [...byUser].flatMap(([id, all]) => splitByDelivery(all).map((g) => [id, g] as const))) {
     if (list.length < 2) continue;
     // a pair counts only if at least one of the two was not kept by the admin before
     const fresh = (a: (typeof list)[number], b: (typeof list)[number]) => !a.duplicateReviewed || !b.duplicateReviewed;
@@ -115,6 +121,8 @@ export async function findDuplicateGroups(tx: Tx, cutoff: Date): Promise<ReviewG
         id: o.id,
         invoiceNo: o.invoiceNo,
         orderDate: o.orderDate,
+        deliveryDate: o.deliveryDate,
+        deliverySlot: o.deliverySlot,
         status: o.status,
         total: o.totalAmount,
         duplicateOf: dupOf.get(o.id) ?? null,
@@ -132,13 +140,14 @@ export async function findDuplicateGroups(tx: Tx, cutoff: Date): Promise<ReviewG
 }
 
 /**
- * The admin's answer for one shop.
+ * The admin's answer for one shop's orders of one delivery (orderId = any order of that group; a shop can
+ * have two groups when it ordered for the morning and for the evening).
  *   KEEP              all orders are right: merge them as they are
  *   REMOVE_DUPLICATES cancel the earlier copy of an identical order ("Duplicate order"), and take repeated
  *                     products out of the earlier orders (the latest order keeps them). An order left empty is cancelled.
  */
-export async function resolveDuplicates(tx: Tx, userId: string, cutoff: Date, action: "KEEP" | "REMOVE_DUPLICATES") {
-  const group = (await findDuplicateGroups(tx, cutoff)).find((g) => g.userId === userId);
+export async function resolveDuplicates(tx: Tx, userId: string, cutoff: Date, action: "KEEP" | "REMOVE_DUPLICATES", orderId?: string) {
+  const group = (await findDuplicateGroups(tx, cutoff)).find((g) => g.userId === userId && (!orderId || g.orders.some((o) => o.id === orderId)));
   if (!group) return { cancelled: [] as string[], changed: [] as string[] };
   const ids = group.orders.map((o) => o.id);
   const cancelled: string[] = [];
@@ -199,9 +208,9 @@ export type SmallOrder = {
 };
 
 /** Processing orders (ready to ship) below the minimum delivery amount, not yet approved */
-export async function findSmallOrders(tx: Tx, minAmount: number): Promise<SmallOrder[]> {
+export async function findSmallOrders(tx: Tx, minAmount: number, run: DeliveryRun = EVERY_ORDER): Promise<SmallOrder[]> {
   const list = await tx.order.findMany({
-    where: { status: "PROCESSING", deliveryCodeId: { not: null }, smallOrderApproved: false, totalAmount: { lt: minAmount } },
+    where: { status: "PROCESSING", deliveryCodeId: { not: null }, smallOrderApproved: false, totalAmount: { lt: minAmount }, ...runWhere(run) },
     select: {
       id: true,
       invoiceNo: true,

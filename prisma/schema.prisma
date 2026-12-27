@@ -9,6 +9,11 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum DeliverySlot {
+  MORNING
+  EVENING
+}
+
 enum Role {
   ADMIN
   SHOP_OWNER
@@ -92,6 +97,9 @@ model User {
   locationRequests       LocationRequest[]       @relation("LocationRequestShop")
   /// delivery man: last position sent by the delivery app (only while the app is open)
   riderLocation          RiderLocation?
+  /// delivery man: orders pinned to him (see OrderRider) and his monthly pay settings
+  riderOrders            OrderRider[]
+  deliveryPay            DeliveryPay[]
   /// who brought this shop in (their name and phone are printed on its invoices)
   marketer               CustomerMarketer?
 }
@@ -381,7 +389,13 @@ model Order {
   lastOrderedAt    DateTime?
   /// when it was dispatched (status became SHIPPED; set by a database trigger, printed as "Delivery date")
   shippedAt        DateTime?
+  /// Morning or evening delivery, picked by the shop (with deliveryDate). Empty = ordered before slots existed.
+  deliverySlot     DeliverySlot?
+  /// when its boxes were first counted on a buying list (empty = not bought for yet)
+  buyingListedAt   DateTime?
   notifications    Notification[]
+  /// the delivery man this order is pinned to (empty = whoever has its delivery code)
+  assignedRider    OrderRider?
 }
 
 model OrderItem {
@@ -435,6 +449,42 @@ model Zone {
   updatedAt DateTime @updatedAt
 
   @@unique([cityId, code])
+}
+
+/// Pins one order to one delivery man, whatever its delivery code is. The order keeps its code, so
+/// route reports stay right. Written when the admin gives a delivery to someone else (absent delivery
+/// man), and when a delivery is finished (so earnings stay with whoever made it, even if codes change hands).
+/// No row = the delivery man who has the order's delivery code. See src/lib/rider-orders.ts
+model OrderRider {
+  orderId      String   @id
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  riderId      String
+  rider        User     @relation(fields: [riderId], references: [id], onDelete: Cascade)
+  /// admin who gave it (empty = written when the delivery was finished)
+  assignedById String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([riderId])
+}
+
+/// A delivery man's monthly target and the % he earns on what he delivers above it.
+/// One row per change: it counts from its month until the next row, so past months never move.
+model DeliveryPay {
+  id          String   @id @default(cuid())
+  riderId     String
+  rider       User     @relation(fields: [riderId], references: [id], onDelete: Cascade)
+  /// "2026-12" (Dhaka calendar month)
+  month       String
+  /// taka
+  target      Float
+  /// 1 = 1%
+  percent     Float
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([riderId, month])
 }
 
 model DeliveryCode {
@@ -504,6 +554,9 @@ model Procurement {
   opensAt   DateTime?
   closedAt  DateTime?
   sourceOrderIds String[] @default([])
+  /// the delivery this list buys for: orders up to deliveryDay with this slot (empty slot = both, empty day = every order)
+  deliverySlot DeliverySlot?
+  deliveryDay  DateTime?
   id        String            @id @default(cuid())
   prNumber  String            @unique
   createdAt DateTime          @default(now())

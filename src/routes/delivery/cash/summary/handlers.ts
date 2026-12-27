@@ -1,4 +1,5 @@
 import { getServerSession } from '../../../../lib/context';
+import { mineWhere } from "../../../../lib/rider-orders";
 import { prisma } from "../../../../lib/prisma";
 import { startOfToday, endOfToday } from "date-fns";
 
@@ -12,10 +13,10 @@ export async function GET() {
     // Get delivery boy's assigned delivery code
     const deliveryBoy = await prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { deliveryCodeId: true },
+      select: { id: true, deliveryCodeId: true },
     });
 
-    if (!deliveryBoy?.deliveryCodeId) {
+    if (!deliveryBoy) {
       // No delivery code assigned – return zeros
       return Response.json({
         assignedTotal: 0,
@@ -31,7 +32,7 @@ export async function GET() {
     // Fetch all orders assigned to this delivery boy that were updated today
     const orders = await prisma.order.findMany({
       where: {
-        deliveryCodeId: deliveryBoy.deliveryCodeId,
+        AND: [mineWhere(deliveryBoy)],
         updatedAt: {
           gte: todayStart,
           lte: todayEnd,
