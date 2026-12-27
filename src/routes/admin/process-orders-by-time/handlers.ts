@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { recalcOrder, toPaisa } from '../../../lib/invoice';
 import { applyProcessingOffer, getAppSettings } from '../../../lib/offers';
 import { findDuplicateGroups, resolveDuplicates } from '../../../lib/order-checks';
+import { EVERY_ORDER, readRun, runWhere, splitByDelivery, type DeliveryRun } from '../../../lib/delivery-slot';
 
 // Define return type for the transaction
 interface ProcessResult {
@@ -47,15 +48,17 @@ export async function POST(req: Request) {
 
 
 /**
- * PENDING orders placed up to the cutoff → PROCESSING, merged per shop, offers decided once on the merged total.
+ * PENDING orders placed up to the cutoff → PROCESSING, merged per shop and delivery (day + slot), offers decided once on the merged total.
+ * With a run, only that delivery's orders are processed (Buying); the rest stay PENDING.
  * Used by Orders > Process and by Buying > Start buying / Add new orders (same rules everywhere).
  */
-export async function processPendingOrders(tx: Prisma.TransactionClient, cutoffDate: Date): Promise<ProcessResult> {
+export async function processPendingOrders(tx: Prisma.TransactionClient, cutoffDate: Date, run: DeliveryRun = EVERY_ORDER): Promise<ProcessResult> {
         // 1. Find all PENDING orders placed before cutoff
         const pendingOrders = await tx.order.findMany({
           where: {
             status: 'PENDING',
             orderDate: { lte: cutoffDate },
+            ...runWhere(run),
           },
           select: { id: true },
         });
@@ -86,7 +89,7 @@ export async function processPendingOrders(tx: Prisma.TransactionClient, cutoffD
           },
         });
 
-        // 4. Merge orders per customer (by phone) and collect updated target order IDs
+        // 4. Merge orders per customer (by phone) and delivery, and collect updated target order IDs
         const { mergedCount, updatedTargetIds, placedAt } = await mergeProcessingOrders(tx, processingOrders);
 
         // 5. Offers for every order this run touched. Small orders are NOT cancelled here any more:
@@ -121,20 +124,21 @@ export async function mergeProcessingOrders(
   tx: Prisma.TransactionClient,
   orders: any[]
 ): Promise<{ mergedCount: number; updatedTargetIds: string[]; placedAt: Map<string, Date[]> }> {
-  // Group by customerPhone
-  const groups = new Map<string, any[]>();
+  // Group by customerPhone, then by delivery: a morning and an evening order stay two invoices
+  const shops = new Map<string, any[]>();
   for (const order of orders) {
     const key = order.customerPhone;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(order);
+    if (!shops.has(key)) shops.set(key, []);
+    shops.get(key)!.push(order);
   }
+  const groups = [...shops].flatMap(([phone, list]) => splitByDelivery(list).map((g) => [phone, g] as const));
 
   let mergedCount = 0;
   const updatedTargetIds: string[] = [];
   // when each merged order was placed (a personal offer counts if ANY of them falls in its window)
   const placedAt = new Map<string, Date[]>();
 
-  for (const [phone, group] of groups.entries()) {
+  for (const [phone, group] of groups) {
     if (group.length <= 1) continue;
 
     // Skip if any order in the group has paymentStatus = 'PAID'
@@ -226,7 +230,7 @@ export async function mergeProcessingOrders(
       const offerIds = [...new Set([target, ...sources].flatMap((o) => o.personalOfferIds ?? []))];
       // the invoice shows when the LAST of the merged orders was placed
       const lastOrderedAt = new Date(Math.max(...[target, ...sources].map((o) => new Date(o.lastOrderedAt ?? o.orderDate).getTime())));
-      await tx.order.update({ where: { id: target.id }, data: { lastOrderedAt, ...(offerIds.length ? { personalOfferIds: offerIds } : {}) } });
+      await tx.order.update({ where: { id: target.id }, data: { lastOrderedAt, ...deliveryOf([target, ...sources]), ...(offerIds.length ? { personalOfferIds: offerIds } : {}) } });
       // money already paid against a merged order now belongs to the merged invoice
       await tx.payment.updateMany({ where: { orderId: { in: sourceIdsToDelete } }, data: { orderId: target.id } });
       // notes shown to the customer (e.g. a duplicate product taken out) stay visible on the merged invoice
@@ -243,18 +247,28 @@ export async function mergeProcessingOrders(
   return { mergedCount, updatedTargetIds, placedAt };
 }
 
+/** What a merged invoice keeps from its parts: the latest delivery day, and when it was first on a buying list */
+function deliveryOf(parts: any[]) {
+  const listed = parts.map((o) => o.buyingListedAt).filter(Boolean).map((d: Date) => d.getTime());
+  return {
+    ...(parts[0].deliverySlot ? { deliveryDate: new Date(Math.max(...parts.map((o) => o.deliveryDate.getTime()))) } : {}),
+    ...(listed.length ? { buyingListedAt: new Date(Math.min(...listed)) } : {}),
+  };
+}
+
 /**
- * POST admin/process-orders-by-time/review {cutoff, userId, action: "KEEP" | "REMOVE_DUPLICATES"}
- * The admin's answer for one shop shown by the duplicate check. Returns the shops still left to check.
+ * POST admin/process-orders-by-time/review {cutoff, userId, orderId, action: "KEEP" | "REMOVE_DUPLICATES", slot, day}
+ * The admin's answer for one shop shown by the duplicate check. Returns the shops still left to check
+ * (of the delivery being bought for, when slot and day are sent).
  */
 export async function REVIEW(req: Request) {
   const session = await getServerSession();
   if (!session?.user || session.user.role !== 'ADMIN') return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  const { cutoff, userId, action } = await req.json().catch(() => ({}));
+  const { cutoff, userId, orderId, action, slot, day } = await req.json().catch(() => ({}));
   const cutoffDate = new Date(cutoff);
   if (!cutoff || Number.isNaN(cutoffDate.getTime()) || typeof userId !== 'string' || !['KEEP', 'REMOVE_DUPLICATES'].includes(action))
     return Response.json({ error: 'Choose a shop and an answer.' }, { status: 400 });
-  const result = await prisma.$transaction((tx) => resolveDuplicates(tx, userId, cutoffDate, action), { timeout: 30000 });
-  const review = await findDuplicateGroups(prisma, cutoffDate);
+  const result = await prisma.$transaction((tx) => resolveDuplicates(tx, userId, cutoffDate, action, typeof orderId === 'string' ? orderId : undefined), { timeout: 30000 });
+  const review = await findDuplicateGroups(prisma, cutoffDate, readRun({ slot, day }) ?? EVERY_ORDER);
   return Response.json({ ...result, review });
 }

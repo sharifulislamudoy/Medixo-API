@@ -1,7 +1,8 @@
 // src/procurement/buying.controller.ts
 // Admin > Buying: one buying list at a time, one fixed supplier link (/supplier).
 //
-//   Start buying  → pending orders are processed (duplicate check, merge per shop, offers),
+//   A list buys for one delivery: a day + Morning, Evening or both (lib/delivery-slot.ts).
+//   Start buying  → pending orders of that delivery are processed (duplicate check, merge per shop, offers),
 //                   then the list is built: every product we are short of.
 //   Check the list → buy qty, max rate, MRP, sell price can be changed.
 //   Open          → suppliers see it on /supplier until the end time (closes by itself), or Close now.
@@ -27,11 +28,13 @@ import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 import { checkRate, needsByProduct, type RateWarning } from "../lib/procurement-math";
 import { keptQty, toPaisa } from "../lib/invoice";
+import { dhakaDayKey } from "../lib/dhaka-time";
 import { allocateItem, closeExpired, currentList } from "../lib/buying";
 import { findDuplicateGroups } from "../lib/order-checks";
 import { processPendingOrders } from "../routes/admin/process-orders-by-time/handlers";
 import { PriceInputError, readPriceInput, setProductPrices } from "../lib/price-set";
 import { buyingChanged } from "../lib/realtime";
+import { readDay, readRun, runWhere, type DeliveryRun } from "../lib/delivery-slot";
 
 /** After a change is saved: open admin and supplier pages reload (live updates). */
 async function changed<T>(reason: string, value: T) {
@@ -93,13 +96,26 @@ async function lastRates(tx: Tx, productIds: string[]) {
 }
 
 /**
- * What we must buy now, per product: boxes short in stock (stock already went down when the orders
- * were placed, so −4 means 4 boxes missing) minus boxes still coming from earlier lists.
+ * Boxes per product in open orders of OTHER deliveries that no buying list has counted yet. Stock went down when
+ * they were ordered, but this list does not buy for them: a later list will.
+ */
+async function waitingForLater(tx: Tx, orderIds: string[]) {
+  const items = await tx.orderItem.findMany({
+    where: { order: { status: { in: ["PENDING", "PROCESSING"] }, buyingListedAt: null, id: { notIn: orderIds } } },
+    select: boxFields,
+  });
+  return boxesByProduct(items);
+}
+
+/**
+ * What we must buy now for one delivery, per product: boxes short in stock (stock already went down when the orders
+ * were placed, so −4 means 4 boxes missing) minus boxes still coming from earlier lists,
+ * minus boxes only later deliveries wait for.
  * This is how leftovers join the next list: Seclo 1 not bought + 3 newly ordered = stock −4 → buy 4.
  */
-async function needs(tx: Tx) {
+async function needs(tx: Tx, run: DeliveryRun) {
   const orders = await tx.order.findMany({
-    where: { status: "PROCESSING" },
+    where: { status: "PROCESSING", ...runWhere(run) },
     include: { items: { include: { product: { select: { costPrice: true } } } } },
   });
   const ordered = needsByProduct(orders, (pid) => orders.flatMap((o) => o.items).find((l) => l.productId === pid)?.product.costPrice ?? null);
@@ -108,6 +124,7 @@ async function needs(tx: Tx) {
     select: { quantity: true, product: { select: { id: true, name: true, sku: true, mrp: true, costPrice: true, sellPrice: true } } },
   });
   const coming = await stillComing(tx);
+  const later = await waitingForLater(tx, orders.map((o) => o.id));
   const last = await lastRates(tx, short.map((s) => s.product.id));
   const lines = new Map<string, {
     product: (typeof short)[number]["product"];
@@ -116,7 +133,7 @@ async function needs(tx: Tx) {
   }>();
   for (const s of short) {
     const c = coming.get(s.product.id) ?? 0;
-    const need = Math.max(0, -s.quantity - c);
+    const need = Math.max(0, -s.quantity - c - (later.get(s.product.id) ?? 0));
     const o = ordered.get(s.product.id);
     lines.set(s.product.id, {
       product: s.product,
@@ -158,19 +175,24 @@ function lineData(productId: string, l: Awaited<ReturnType<typeof needs>>["lines
   };
 }
 
-/** Kept boxes per product in the PENDING orders about to be processed. */
-async function pendingBoxes(tx: Tx, cutoff: Date) {
-  const items = await tx.orderItem.findMany({
-    where: { order: { status: "PENDING", orderDate: { lte: cutoff } } },
-    select: { productId: true, quantity: true, price: true, extraDiscountPercent: true, shortQuantity: true, missingQuantity: true, returnedQuantity: true, faultReturnQuantity: true },
-  });
+const boxFields = { productId: true, quantity: true, price: true, extraDiscountPercent: true, shortQuantity: true, missingQuantity: true, returnedQuantity: true, faultReturnQuantity: true } as const;
+/** Kept boxes per product */
+function boxesByProduct(items: (Parameters<typeof keptQty>[0] & { productId: string })[]) {
   const m = new Map<string, number>();
   for (const i of items) m.set(i.productId, (m.get(i.productId) ?? 0) + keptQty(i));
   return m;
 }
 
-async function duplicateCheck(cutoff: Date) {
-  const review = await findDuplicateGroups(prisma, cutoff);
+/** Orders of the list's delivery that are not on it yet: pending, or processed since it was started */
+function notListedWhere(list: { sourceOrderIds: string[] }, run: DeliveryRun, cutoff: Date): Prisma.OrderWhereInput {
+  return { buyingListedAt: null, id: { notIn: list.sourceOrderIds }, status: { in: ["PENDING", "PROCESSING"] }, orderDate: { lte: cutoff }, ...runWhere(run) };
+}
+const runOf = (l: { deliverySlot: DeliveryRun["slot"]; deliveryDay: Date | null }): DeliveryRun => ({ slot: l.deliverySlot, day: l.deliveryDay });
+const markListed = (tx: Tx, orderIds: string[], at: Date) =>
+  tx.order.updateMany({ where: { id: { in: orderIds }, buyingListedAt: null }, data: { buyingListedAt: at } });
+
+async function duplicateCheck(cutoff: Date, run: DeliveryRun) {
+  const review = await findDuplicateGroups(prisma, cutoff, run);
   if (review.length)
     throw new ConflictException({
       message: "Some shops may have ordered the same thing twice. Check them first.",
@@ -183,6 +205,8 @@ const listSelect = {
   id: true,
   prNumber: true,
   state: true,
+  deliverySlot: true,
+  deliveryDay: true,
   createdAt: true,
   opensAt: true,
   expiresAt: true,
@@ -238,12 +262,41 @@ async function listView(tx: Tx | typeof prisma, id: string) {
 
 @Controller()
 export class BuyingController {
+  /**
+   * How many orders wait per delivery up to a day (default today): the Morning / Evening choice on Dispatch
+   * (?status=PROCESSING) and on Start buying (?status=OPEN: pending or processing, not on a buying list yet).
+   */
+  @Get("admin/delivery-runs")
+  async runs(@Req() req: Request, @Query("status") status?: string, @Query("day") dayIn?: string) {
+    await admin(req);
+    const dayKey = dayIn ?? dhakaDayKey(new Date());
+    const day = readDay(dayKey);
+    if (!day) throw new BadRequestException("Choose a day.");
+    const base: Prisma.OrderWhereInput = status === "PROCESSING" ? { status: "PROCESSING" } : { status: { in: ["PENDING", "PROCESSING"] }, buyingListedAt: null };
+    const [due, noSlot, later] = await Promise.all([
+      prisma.order.groupBy({ by: ["deliverySlot"], where: { ...base, deliverySlot: { not: null }, deliveryDate: { lte: day } }, _count: { _all: true } }),
+      prisma.order.count({ where: { ...base, deliverySlot: null } }),
+      prisma.order.findMany({ where: { ...base, deliverySlot: { not: null }, deliveryDate: { gt: day } }, select: { deliveryDate: true }, orderBy: { deliveryDate: "asc" } }),
+    ]);
+    const count = (s: string) => due.find((d) => d.deliverySlot === s)?._count._all ?? 0;
+    return {
+      day: dayKey,
+      morning: count("MORNING"),
+      evening: count("EVENING"),
+      // ordered before slots existed: they go with whichever delivery is chosen
+      noSlot,
+      later: later.length,
+      nextDay: later.length ? dhakaDayKey(later[0].deliveryDate) : null,
+    };
+  }
+
   /** The current list (being prepared or open), or what is waiting to start one. */
   @Get("admin/buying")
   async current(@Req() req: Request) {
     await admin(req);
     const list = await currentList(prisma);
-    const pendingOrders = await prisma.order.count({ where: { status: "PENDING" } });
+    // with a list: its delivery's orders that are not on it yet. Without one: every pending order.
+    const pendingOrders = await prisma.order.count({ where: list ? notListedWhere(list, runOf(list), new Date()) : { status: "PENDING" } });
     // previous list's length, so the timer can be prefilled with it
     const previous = await prisma.procurement.findFirst({
       where: { state: "CLOSED", opensAt: { not: null }, expiresAt: { not: null } },
@@ -263,22 +316,24 @@ export class BuyingController {
     };
   }
 
-  /** Start buying: process every pending order, then build the list. */
+  /** Start buying for one delivery {slot: MORNING | EVENING | ALL, day}: process its pending orders, then build the list. */
   @Post("admin/buying/start")
-  async start(@Req() req: Request) {
+  async start(@Req() req: Request, @Body() b: { slot?: unknown; day?: unknown }) {
     await admin(req);
+    const run = readRun(b);
+    if (!run) throw new BadRequestException("Choose the delivery day, and Morning, Evening or both. If you do not see the choice, refresh the page.");
     const cutoff = new Date();
-    await duplicateCheck(cutoff);
+    await duplicateCheck(cutoff, run);
     const id = await prisma.$transaction(
       async (tx) => {
         await lock(tx);
         await closeExpired(tx);
         const existing = await tx.procurement.findFirst({ where: { state: { in: ["DRAFT", "OPEN"] } }, select: { id: true } });
         if (existing) throw new ConflictException("A buying list is already open. Close it first.");
-        await processPendingOrders(tx, cutoff);
-        const { lines, orderIds } = await needs(tx);
+        await processPendingOrders(tx, cutoff, run);
+        const { lines, orderIds } = await needs(tx, run);
         const items = [...lines.entries()].filter(([, l]) => l.need > 0).map(([pid, l]) => lineData(pid, l));
-        if (!items.length) throw new BadRequestException("Nothing to buy: every ordered product is in stock or already coming.");
+        if (!items.length) throw new BadRequestException("Nothing to buy for this delivery: every ordered product is in stock or already coming.");
         const stamp = cutoff.toISOString().slice(0, 16).replace(/[-:T]/g, "");
         const created = await tx.procurement.create({
           data: {
@@ -286,10 +341,13 @@ export class BuyingController {
             state: "DRAFT",
             status: false,
             sourceOrderIds: orderIds,
+            deliverySlot: run.slot,
+            deliveryDay: run.day,
             items: { create: items },
           },
-          select: { id: true },
+          select: { id: true, createdAt: true },
         });
+        await markListed(tx, orderIds, created.createdAt);
         return created.id;
       },
       { timeout: 60000 },
@@ -297,21 +355,25 @@ export class BuyingController {
     return changed("start", await listView(prisma, id));
   }
 
-  /** Add orders that came in after the list was started (works while preparing or open). */
+  /** Add orders of the list's delivery that came in after it was started (works while preparing or open). */
   @Post("admin/buying/add-orders")
   async addOrders(@Req() req: Request) {
     await admin(req);
     const cutoff = new Date();
-    await duplicateCheck(cutoff);
+    const open = await currentList(prisma);
+    if (!open) throw new NotFoundException("No buying list is open.");
+    await duplicateCheck(cutoff, runOf(open));
     const result = await prisma.$transaction(
       async (tx) => {
         await lock(tx);
         const list = await currentList(tx);
         if (!list) throw new NotFoundException("No buying list is open.");
         await tx.$queryRaw`SELECT id FROM "Procurement" WHERE id=${list.id} FOR UPDATE`;
-        const added = await pendingBoxes(tx, cutoff);
-        const processed = await processPendingOrders(tx, cutoff);
-        const { lines, orderIds } = await needs(tx);
+        const run = runOf(list);
+        const newOrders = await tx.order.findMany({ where: notListedWhere(list, run, cutoff), select: { id: true, items: { select: boxFields } } });
+        const added = boxesByProduct(newOrders.flatMap((o) => o.items));
+        await processPendingOrders(tx, cutoff, run);
+        const { lines, orderIds } = await needs(tx, run);
         const items = await tx.procurementItem.findMany({ where: { procurementId: list.id }, select: { id: true, productId: true } });
         const have = new Map(items.map((i) => [i.productId, i.id]));
         let grown = 0;
@@ -342,7 +404,8 @@ export class BuyingController {
           where: { id: list.id },
           data: { sourceOrderIds: [...new Set([...list.sourceOrderIds, ...orderIds])] },
         });
-        return { id: list.id, orders: processed.updatedCount, grown, newLines };
+        await markListed(tx, orderIds, new Date());
+        return { id: list.id, orders: newOrders.length, grown, newLines };
       },
       { timeout: 60000 },
     );
@@ -485,6 +548,8 @@ export class BuyingController {
       await lock(tx);
       const list = await currentList(tx);
       if (!list || list.state !== "DRAFT") throw new ConflictException("Only a list that was not opened can be discarded.");
+      // its orders are free for the next list again (an order an earlier list counted keeps its older time)
+      await tx.order.updateMany({ where: { status: { in: ["PENDING", "PROCESSING"] }, buyingListedAt: { gte: list.createdAt } }, data: { buyingListedAt: null } });
       await tx.procurement.delete({ where: { id: list.id } });
       return { ok: true };
     });
@@ -525,6 +590,8 @@ export class BuyingController {
         id: true,
         prNumber: true,
         state: true,
+        deliverySlot: true,
+        deliveryDay: true,
         createdAt: true,
         opensAt: true,
         closedAt: true,
@@ -570,6 +637,8 @@ export class BuyingController {
         id: l.id,
         prNumber: l.prNumber,
         state: l.state,
+        deliverySlot: l.deliverySlot,
+        deliveryDay: l.deliveryDay,
         createdAt: l.createdAt,
         opensAt: l.opensAt,
         closedAt: l.closedAt ?? (l.state === "CLOSED" ? l.expiresAt : null),
