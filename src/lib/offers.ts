@@ -47,7 +47,7 @@ export const DEFAULT_SETTINGS: AppSettingsValue = {
   tierSilverMinDays: 4,
   invoiceCompany: "Medixo",
   invoiceAddress: "747, East Jurain, Dhaka 1204",
-  invoicePhone: "019953222033",
+  invoicePhone: "+8801995322033",
   invoiceEmail: "office.medixo@gmail.com",
   invoiceWebsite: "https://medixo.vercel.app",
   customerSiteUrl: "http://localhost:3000",
