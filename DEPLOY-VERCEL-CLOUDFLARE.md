@@ -79,12 +79,12 @@ npm install            # wrangler (Cloudflare CLI)
 3. **Settings → Functions → Region:** Neon DB যে region-এ আছে তার সবচেয়ে কাছেরটা বাছুন। যেমন Neon Singapore হলে `sin1`। দূরে হলে প্রতিটা query ধীর হবে।
 4. **Deploy করুন।** তারপর browser-এ খুলুন `https://<আপনার-backend>.vercel.app/api/health`। দেখা উচিত `{"ok":true}`।
 
-**Migration:** আগের মতোই PC থেকে চালাবেন, **direct** (non-pooler) URL দিয়ে:
+**Migration:** নিজে থেকেই চলে। `main`-এ মার্জ হলে Vercel-এর **production** build নতুন code লাইভ করার আগে `prisma migrate deploy` চালায় (`scripts/migrate-production.mjs`)।
 
-```bash
-cd "/d/Web-Development-Projects/Medixo/Medixo-Platform/Medixo/backend"
-npx prisma migrate deploy
-```
+- Migration ব্যর্থ হলে build-ও ব্যর্থ হয়, আগের version চালু থাকে। কারণ দেখুন Vercel → Deployments → Build Logs-এ।
+- Preview build কখনো migration চালায় না।
+- `DATABASE_URL` থেকেই direct (non-pooler) address বানানো হয়। আলাদা address দিতে চাইলে Vercel-এ `MIGRATE_DATABASE_URL` দিন (শুধু Production)।
+- নতুন migration যেন পুরনো code-ও ভাঙে না: নতুন column nullable বা default সহ যোগ করুন, পুরনো column একই মার্জে মুছবেন না।
 
 ---
 
