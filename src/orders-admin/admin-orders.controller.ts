@@ -2,8 +2,8 @@
 //
 // 1) An admin places an order for a shop (the shop phoned / could not order itself)
 //      GET  admin/orders/customer-search?q=      pick the shop
-//      POST admin/orders/create {userId, items}  → goes straight to PROCESSING (joins the shop's processing
-//                                                 invoice like any order), marked "placed by admin"
+//      POST admin/orders/create {userId, items, deliveryDay, deliverySlot}  → goes straight to PROCESSING (joins the shop's processing
+//                                                 invoice of that delivery like any order), marked "placed by admin"
 //
 // 2) A product's sell price changed while open orders (pending, processing, shipped) still have the old price
 //      GET  admin/orders/price-drift?productIds=a,b   the lines with an old price (all products when empty)
@@ -20,6 +20,8 @@ import { applyProcessingOffer, getAppSettings } from "../lib/offers";
 import { mergeProcessingOrders } from "../routes/admin/process-orders-by-time/handlers";
 import { normalizeBdPhone, phoneSearch } from "../lib/phone";
 import { alertNewOrder } from "../lib/telegram";
+import { readDay, readSlot, splitByDelivery } from "../lib/delivery-slot";
+import { dhakaDayStart } from "../lib/dhaka-time";
 
 const OPEN = ["PENDING", "PROCESSING", "SHIPPED"] as const;
 
@@ -54,8 +56,13 @@ export class AdminOrdersController {
   }
 
   @Post("create")
-  async create(@Req() req: Request, @Body() b: { userId?: unknown; items?: unknown }) {
+  async create(@Req() req: Request, @Body() b: { userId?: unknown; items?: unknown; deliveryDay?: unknown; deliverySlot?: unknown }) {
     const adminId = await admin(req);
+    // an admin may choose any slot from today on; a page opened before slots existed sends neither
+    const slot = readSlot(b?.deliverySlot);
+    const day = readDay(b?.deliveryDay);
+    if ((b?.deliverySlot !== undefined || b?.deliveryDay !== undefined) && (!slot || !day || day < dhakaDayStart()))
+      throw new BadRequestException("Choose a delivery date from today on, and Morning or Evening.");
     const raw = Array.isArray(b?.items) ? b.items : [];
     const items = raw.filter(
       (i): i is { id: string; quantity: number } => !!i && typeof i.id === "string" && Number.isSafeInteger(i.quantity) && i.quantity > 0,
@@ -102,7 +109,8 @@ export class AdminOrdersController {
             customerShopName: user.shopName,
             customerAddress: user.address,
             customerPhone: user.phone,
-            deliveryDate: now,
+            deliveryDate: day ?? now,
+            deliverySlot: slot,
             lastOrderedAt: now,
             totalAmount: toTaka(roundTakaPaisa(toPaisa(billed))),
             originalTotal: billed,
@@ -120,12 +128,14 @@ export class AdminOrdersController {
           include: { items: { include: { product: { select: { id: true, name: true } } } } },
         });
         const { placedAt } = await mergeProcessingOrders(tx, processing);
-        const target = await tx.order.findFirst({ where: { status: "PROCESSING", userId: user.id }, orderBy: { lastOrderedAt: "desc" }, include: { items: true } });
+        // the orders of the same delivery: the only ones this order can have joined
+        const joined = splitByDelivery(processing).find((g) => g.some((o) => o.id === order.id)) ?? [];
+        const target = await tx.order.findFirst({ where: { status: "PROCESSING", id: { in: joined.map((o) => o.id) } }, orderBy: { lastOrderedAt: { sort: "desc", nulls: "last" } }, include: { items: true } });
         if (target) {
           await applyProcessingOffer(tx, { ...target, placedAt: placedAt.get(target.id) }, settings);
           await recalcOrder(tx, target.id);
         }
-        return { orderId: target?.id ?? order.id, invoiceNo: target?.invoiceNo ?? invoiceNo, merged: processing.length > 1 };
+        return { orderId: target?.id ?? order.id, invoiceNo: target?.invoiceNo ?? invoiceNo, merged: joined.length > 1 };
       },
       { timeout: 30000 },
     );

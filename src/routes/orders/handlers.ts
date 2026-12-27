@@ -6,6 +6,7 @@ import { moveStock, customerLabel } from "../../lib/stock";
 import { dhakaDayStart } from "../../lib/dhaka-time";
 import { refreshOffers } from "../../lib/offers";
 import { alertNewOrder } from "../../lib/telegram";
+import { cutoffPassed, deliveryOptions, readDay, readSlot } from "../../lib/delivery-slot";
 import { NO_OFFER, calcInvoicePaisa, cleanMoney, roundTakaPaisa, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
@@ -15,7 +16,7 @@ export async function POST(req: Request) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { items, totalPrice } = await req.json();
+    const { items, totalPrice, deliveryDay, deliverySlot } = await req.json();
 
     if (!Number.isFinite(totalPrice) || !items || !Array.isArray(items) || items.length === 0 || items.some((i: any) => !i || typeof i.id !== "string" || !Number.isSafeInteger(i.quantity) || i.quantity < 1) || new Set(items.map((i:any)=>i.id)).size !== items.length) {
       return Response.json({ error: 'No items provided' }, { status: 400 });
@@ -23,8 +24,6 @@ export async function POST(req: Request) {
 
     // Fetch site settings
     const settings = await prisma.siteSettings.findFirst();
-    const cutoffHour = settings?.dailyCutoffHour ?? 11;
-    const cutoffMinute = settings?.dailyCutoffMinute ?? 0;
     const minFirstOrder = settings?.minFirstOrderAmount ?? 0;
 
     // Check orders‑off period
@@ -41,10 +40,17 @@ export async function POST(req: Request) {
     // Compute today's cutoff DateTime
     // (Dhaka time, whatever time zone the server runs in — Vercel runs in UTC)
     const dayStart = dhakaDayStart(now);
-    const todayCutoff = new Date(dayStart.getTime() + (cutoffHour * 60 + cutoffMinute) * 60_000);
+    const { cutoff: todayCutoff, passed: isAfterCutoff } = cutoffPassed(now, settings);
 
-    // Determine if this order is placed after cutoff
-    const isAfterCutoff = now > todayCutoff;
+    // The day and slot the shop chose. A page opened before slots existed sends neither: the order then
+    // gets the old automatic day and no slot (it goes with the next dispatch).
+    const slot = readSlot(deliverySlot);
+    const day = readDay(deliveryDay);
+    if (deliverySlot !== undefined || deliveryDay !== undefined) {
+      if (!slot || !day) return Response.json({ error: 'Choose a delivery date and Morning or Evening.' }, { status: 400 });
+      if (!deliveryOptions(now, isAfterCutoff).some((o) => o.day === deliveryDay && o.slots.includes(slot)))
+        return Response.json({ error: 'That delivery time is no longer available. Please choose another one.', code: 'DELIVERY_SLOT' }, { status: 409 });
+    }
 
     // Fetch user details
     const user = await prisma.user.findUnique({
@@ -129,9 +135,9 @@ export async function POST(req: Request) {
     // -------------------------------
     // Delivery date calculation
     // -------------------------------
-    // end of today in Dhaka, or end of tomorrow after the cutoff
+    // the chosen day; without one: end of today in Dhaka, or end of tomorrow after the cutoff
     const DAY = 24 * 3600 * 1000;
-    const deliveryDate = new Date(dayStart.getTime() + (isAfterCutoff ? 2 : 1) * DAY - 1);
+    const deliveryDate = day ?? new Date(dayStart.getTime() + (isAfterCutoff ? 2 : 1) * DAY - 1);
 
     // Customer's own delivery code first; the area's code is the old fallback.
     const deliveryCodeId = user.deliveryCode?.id || user.area?.deliveryCode?.id || null;
@@ -154,6 +160,7 @@ export async function POST(req: Request) {
           customerAddress: user.address,
           customerPhone: user.phone,
           deliveryDate,
+          deliverySlot: slot,
           // payable before offers (whole taka); refreshOffers below sets the real total
           totalAmount: toTaka(roundTakaPaisa(toPaisa(calculatedTotal))),
           originalTotal: calculatedTotal,

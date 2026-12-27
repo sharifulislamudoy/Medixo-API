@@ -9,6 +9,11 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum DeliverySlot {
+  MORNING
+  EVENING
+}
+
 enum Role {
   ADMIN
   SHOP_OWNER
@@ -380,6 +385,10 @@ model Order {
   lastOrderedAt    DateTime?
   /// when it was dispatched (status became SHIPPED; set by a database trigger, printed as "Delivery date")
   shippedAt        DateTime?
+  /// Morning or evening delivery, picked by the shop (with deliveryDate). Empty = ordered before slots existed.
+  deliverySlot     DeliverySlot?
+  /// when its boxes were first counted on a buying list (empty = not bought for yet)
+  buyingListedAt   DateTime?
   notifications    Notification[]
 }
 
@@ -503,6 +512,9 @@ model Procurement {
   opensAt   DateTime?
   closedAt  DateTime?
   sourceOrderIds String[] @default([])
+  /// the delivery this list buys for: orders up to deliveryDay with this slot (empty slot = both, empty day = every order)
+  deliverySlot DeliverySlot?
+  deliveryDay  DateTime?
   id        String            @id @default(cuid())
   prNumber  String            @unique
   createdAt DateTime          @default(now())
