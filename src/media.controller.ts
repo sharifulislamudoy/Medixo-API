@@ -8,6 +8,7 @@ import { FilesInterceptor } from "@nestjs/platform-express";
 import type { Request } from "express";
 import { authenticate } from "./transport";
 import { prisma } from "./lib/prisma";
+import { ifTableExists } from "./lib/missing-table";
 import { slugify } from "./lib/slugify";
 import { deleteFromCloudinary, uploadToCloudinary } from "./lib/cloudinary";
 
@@ -23,23 +24,25 @@ async function requireAdmin(req: Request) {
   return user;
 }
 
-// How many places use each URL (product image, advertisement image/detail image, promotion image).
+// How many places use each URL (product image, advertisement image/detail image, promotion image, manufacturer logo).
 async function usageFor(urls: string[]) {
   const usage = new Map<string, number>(urls.map((u) => [u, 0]));
   if (!urls.length) return usage;
   const add = (url: string | null, count: number) => {
     if (url && usage.has(url)) usage.set(url, (usage.get(url) || 0) + count);
   };
-  const [products, adImages, adDetails, promos] = await Promise.all([
+  const [products, adImages, adDetails, promos, logos] = await Promise.all([
     prisma.product.groupBy({ by: ["image"], where: { image: { in: urls } }, _count: { _all: true } }),
     prisma.advertisement.groupBy({ by: ["imageUrl"], where: { imageUrl: { in: urls } }, _count: { _all: true } }),
     prisma.advertisement.groupBy({ by: ["detailImage"], where: { detailImage: { in: urls } }, _count: { _all: true } }),
     prisma.promotionModal.groupBy({ by: ["imageUrl"], where: { imageUrl: { in: urls } }, _count: { _all: true } }),
+    ifTableExists(() => prisma.brandLogo.findMany({ where: { url: { in: urls } }, select: { url: true } }), []),
   ]);
   products.forEach((r) => add(r.image, r._count._all));
   adImages.forEach((r) => add(r.imageUrl, r._count._all));
   adDetails.forEach((r) => add(r.detailImage, r._count._all));
   promos.forEach((r) => add(r.imageUrl, r._count._all));
+  logos.forEach((r) => add(r.url, 1));
   return usage;
 }
 
