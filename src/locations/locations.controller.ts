@@ -12,6 +12,7 @@
 // Customer sign-up saves the first pin (routes/register/handlers.ts).
 import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Post, Put, Query, Req } from "@nestjs/common";
 import type { Request } from "express";
+import { isMine, mineWhere } from "../lib/rider-orders";
 import { prisma } from "../lib/prisma";
 import { publish } from "../lib/realtime";
 import { authenticate } from "../transport";
@@ -63,7 +64,7 @@ export class LocationsController {
       // out for delivery now
       prisma.order.findMany({
         where: { status: "SHIPPED" },
-        select: { id: true, invoiceNo: true, deliveryCodeId: true, userId: true, totalAmount: true, customerShopName: true, customerName: true },
+        select: { id: true, invoiceNo: true, deliveryCodeId: true, userId: true, totalAmount: true, customerShopName: true, customerName: true, assignedRider: { select: { riderId: true } } },
       }),
       prisma.locationRequest.count({ where: { status: "PENDING" } }),
     ]);
@@ -80,7 +81,7 @@ export class LocationsController {
       shopsWithoutPin: noPin,
       riders: riders.map((r) => {
         const loc = r.riderLocation;
-        const stops = shipped.filter((o) => r.deliveryCodeId && o.deliveryCodeId === r.deliveryCodeId);
+        const stops = shipped.filter((o) => isMine(r, o));
         const withPin = stops.map((o) => ({ o, s: shopById.get(o.userId) })).filter((x) => x.s);
         // next stop = the nearest shop still waiting (straight line); without a position, the first one
         let next: null | { orderId: string; invoiceNo: string; shopName: string; lat: number; lng: number; distanceM: number | null } = null;
@@ -190,8 +191,8 @@ export class LocationsController {
     const me = await rider(req);
     return geo(async () => {
       const p = cleanPoint(b);
-      if (!b?.userId || !me.deliveryCodeId) throw new BadRequestException("Shop not found.");
-      const mine = await prisma.order.count({ where: { userId: b.userId, deliveryCodeId: me.deliveryCodeId, status: { in: ["SHIPPED", "DELIVERED", "RETURNED"] } } });
+      if (!b?.userId) throw new BadRequestException("Shop not found.");
+      const mine = await prisma.order.count({ where: { userId: b.userId, AND: [mineWhere(me)], status: { in: ["SHIPPED", "DELIVERED", "RETURNED"] } } });
       if (!mine) throw new ForbiddenException("This shop is not on your route.");
       const note = typeof b.note === "string" ? b.note.trim().slice(0, 200) || null : null;
       // one open suggestion per shop and delivery man: a new one replaces the old

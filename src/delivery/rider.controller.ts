@@ -27,7 +27,8 @@ import { currentUser } from "../lib/context";
 import { HttpError, applyChanges, loadDeliveryOrder, saveDeliveryChange, type LineChange } from "../lib/delivery-order";
 import { InvoiceError, calcInvoice, keptQty, termsOf, toPaisa, toTaka } from "../lib/invoice";
 import { PaymentError, customerAccount, dueByCustomer, paidPerOrder } from "../lib/payments";
-import { dhakaDayKey, dhakaDayStart, dhakaMonthRange, dhakaMonthKey } from "../lib/dhaka-time";
+import { mineWhere } from "../lib/rider-orders";
+import { dhakaDayKey, dhakaDayStart, dhakaMonthRange } from "../lib/dhaka-time";
 
 async function rider(req: Request) {
   const user = await authenticate(req);
@@ -80,13 +81,13 @@ export class RiderController {
   @Get("rider/orders")
   async orders(@Req() req: Request) {
     const me = await rider(req);
-    if (!me.deliveryCodeId) return { code: null, name: me.name, orders: [], toCollect: 0 };
     const orders = await prisma.order.findMany({
-      where: { deliveryCodeId: me.deliveryCodeId, status: "SHIPPED" },
+      where: { AND: [mineWhere(me)], status: "SHIPPED" },
       orderBy: [{ customerShopName: "asc" }, { orderDate: "asc" }],
       select: {
         id: true, invoiceNo: true, orderDate: true, userId: true, customerName: true, customerShopName: true,
         customerPhone: true, customerAddress: true, totalAmount: true, _count: { select: { items: true } },
+        deliveryCode: { select: { code: true } },
         // the shop's pin, for the map, the distance and the Directions button
         user: { select: { shopLat: true, shopLng: true, shopLocationAccuracy: true } },
       },
@@ -96,9 +97,9 @@ export class RiderController {
     const out = orders.map((o) => {
       const previousDue = Math.max(0, dues.get(o.userId) ?? 0);
       toCollect += toPaisa(o.totalAmount);
-      const { user, _count, ...rest } = o;
+      const { user, _count, deliveryCode, ...rest } = o;
       const pin = user.shopLat != null && user.shopLng != null ? { lat: user.shopLat, lng: user.shopLng, accuracy: user.shopLocationAccuracy } : null;
-      return { ...rest, _count, items: _count.items, previousDue, location: pin };
+      return { ...rest, _count, items: _count.items, previousDue, location: pin, route: deliveryCode?.code ?? null };
     });
     // toCollect = today's orders only (old dues are the office's)
     return { code: me.deliveryCode?.code ?? null, name: me.name, orders: out, toCollect: toTaka(toCollect) };
@@ -108,11 +109,11 @@ export class RiderController {
   @Get("rider/orders/:id")
   async order(@Req() req: Request, @Param("id") id: string) {
     const me = await rider(req);
-    const order = await prisma.order.findUnique({
-      where: { id },
+    const order = await prisma.order.findFirst({
+      where: { id, AND: [mineWhere(me)] },
       include: { items: { include: { product: { select: { name: true, image: true } } }, orderBy: { id: "asc" } } },
     });
-    if (!order || !me.deliveryCodeId || order.deliveryCodeId !== me.deliveryCodeId) throw new NotFoundException("Order not found or not yours.");
+    if (!order) throw new NotFoundException("Order not found or not yours.");
     const account = await customerAccount(prisma, order.userId, { excludeOrderId: order.id });
     const payments = await prisma.payment.aggregate({ where: { orderId: order.id }, _sum: { amount: true } });
     const shop = await prisma.user.findUnique({ where: { id: order.userId }, select: { shopLat: true, shopLng: true, shopLocationAccuracy: true } });
@@ -234,18 +235,16 @@ export class RiderController {
         orderBy: { createdAt: "desc" },
         select: { id: true, amount: true, createdAt: true, note: true, order: { select: { invoiceNo: true } }, user: { select: { name: true, shopName: true } } },
       }),
-      me.deliveryCodeId
-        ? prisma.order.findMany({
+      prisma.order.findMany({
             where: {
-              deliveryCodeId: me.deliveryCodeId,
+              AND: [mineWhere(me)],
               OR: [
                 { status: "DELIVERED", deliveredAt: { gte: start } },
                 { status: "RETURNED", updatedAt: { gte: start } },
               ],
             },
             select: { id: true, userId: true, invoiceNo: true, customerShopName: true, customerName: true, status: true, totalAmount: true, items: { select: { price: true, returnedQuantity: true, faultReturnQuantity: true, missingQuantity: true, product: { select: { name: true } } } } },
-          })
-        : [],
+          }),
     ]);
     const cash = payments.reduce((s, p) => s + toPaisa(p.amount), 0);
     const deliveredTotal = delivered.filter((o) => o.status === "DELIVERED").reduce((s, o) => s + toPaisa(o.totalAmount), 0);
@@ -288,7 +287,6 @@ export class RiderController {
   @Get("rider/history")
   async history(@Req() req: Request, @Query("month") month?: string) {
     const me = await rider(req);
-    if (!me.deliveryCodeId) return { month: dhakaMonthKey(new Date()), orders: [] };
     let range;
     try {
       range = dhakaMonthRange(month || new Date());
@@ -296,16 +294,17 @@ export class RiderController {
       throw new BadRequestException("Month must look like 2026-12.");
     }
     const orders = await prisma.order.findMany({
-      where: { deliveryCodeId: me.deliveryCodeId, status: { in: ["DELIVERED", "RETURNED"] }, orderDate: { gte: range.start, lt: range.end } },
+      where: { AND: [mineWhere(me)], status: { in: ["DELIVERED", "RETURNED"] }, orderDate: { gte: range.start, lt: range.end } },
       orderBy: { orderDate: "desc" },
       select: {
         id: true, invoiceNo: true, orderDate: true, status: true, paymentStatus: true, totalAmount: true,
-        customerName: true, customerShopName: true, payments: { select: { amount: true } },
+        customerName: true, customerShopName: true, customerPhone: true, customerAddress: true,
+        _count: { select: { items: true } }, payments: { select: { amount: true } },
       },
     });
     return {
       month: range.key,
-      orders: orders.map(({ payments, ...o }) => ({ ...o, collectedHere: toTaka(payments.reduce((s, p) => s + toPaisa(p.amount), 0)) })),
+      orders: orders.map(({ payments, _count, ...o }) => ({ ...o, items: _count.items, collectedHere: toTaka(payments.reduce((s, p) => s + toPaisa(p.amount), 0)) })),
     };
   }
 }

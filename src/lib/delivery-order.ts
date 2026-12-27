@@ -6,6 +6,7 @@ import type { OrderStatus } from "@prisma/client";
 import { getServerSession } from "./context";
 import { prisma } from "./prisma";
 import { InvoiceError, assertLine, calcInvoice, recalcOrder, syncOrderStock, termsOf, toPaisa } from "./invoice";
+import { mineWhere } from "./rider-orders";
 import { PaymentError, lockCustomer, recordPayment, syncPaymentStatus } from "./payments";
 
 export type LineChange = {
@@ -35,16 +36,17 @@ export function respond(error: unknown, fallback: string) {
 export async function loadDeliveryOrder(id: string) {
   const session = await getServerSession();
   if (!session?.user || session.user.role !== "DELIVERY_BOY") throw new HttpError(401, "Unauthorized");
-  const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { deliveryCodeId: true } });
-  if (!me?.deliveryCodeId) throw new HttpError(403, "You are not assigned to any delivery code");
+  const me = await prisma.user.findUnique({ where: { id: session.user.id }, select: { id: true, deliveryCodeId: true } });
+  if (!me) throw new HttpError(401, "Unauthorized");
   const order = await prisma.order.findUnique({
     where: { id },
     include: { items: { include: { product: { select: { name: true } } } } },
   });
   if (!order) throw new HttpError(404, "Order not found");
-  if (order.deliveryCodeId !== me.deliveryCodeId) throw new HttpError(403, "This order is not assigned to you");
+  // his own route, less what the admin gave to someone else, plus what was given to him
+  if (!(await prisma.order.count({ where: { id, AND: [mineWhere(me)] } }))) throw new HttpError(403, "This order is not assigned to you");
   if (order.status !== "SHIPPED") throw new HttpError(400, "Only SHIPPED orders can be changed");
-  return { order, deliveryCodeId: me.deliveryCodeId, riderId: session.user.id };
+  return { order, me };
 }
 
 type Loaded = Awaited<ReturnType<typeof loadDeliveryOrder>>;
@@ -89,17 +91,24 @@ export async function saveDeliveryChange(
   next: { status?: OrderStatus; collect?: number | "ORDER_TOTAL"; paymentNote?: string },
   note: string,
 ) {
-  const { order, deliveryCodeId, riderId } = loaded;
+  const { order, me } = loaded;
+  const riderId = me.id;
   const invoice = await prisma.$transaction(async (tx) => {
     // Claim this version: a double tap or a parallel admin edit gets 409 instead of counting twice
     await tx.order.update({
-      where: { id: order.id, status: "SHIPPED", deliveryCodeId, updatedAt: order.updatedAt },
+      where: { id: order.id, status: "SHIPPED", updatedAt: order.updatedAt },
       data: {
         status: next.status,
         ...(next.status === "DELIVERED" ? { deliveredAt: new Date() } : next.status ? { deliveredAt: null } : {}),
         updatedAt: new Date(Math.max(Date.now(), order.updatedAt.getTime() + 1)),
       },
     });
+    // The row is locked now: make sure the admin did not give this delivery to someone else meanwhile
+    if (!(await tx.order.count({ where: { id: order.id, AND: [mineWhere(me)] } })))
+      throw new HttpError(403, "This order is not assigned to you");
+    // finished: it stays his in earnings and history, whoever has the code later
+    if (next.status)
+      await tx.orderRider.upsert({ where: { orderId: order.id }, update: { riderId }, create: { orderId: order.id, riderId } });
     for (const l of afterLines) {
       const old = order.items.find((o) => o.id === l.id)!;
       if (

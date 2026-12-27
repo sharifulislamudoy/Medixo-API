@@ -38,6 +38,8 @@ const orderSelect = {
   customerAddress: true,
   deliveryCodeId: true,
   deliveryCode: { select: { code: true } },
+  // given to another delivery man than the route's own
+  assignedRider: { select: { rider: { select: { name: true, phone: true } } } },
   user: { select: { id: true, area: { select: { name: true } } } },
   items: {
     select: {
@@ -84,7 +86,7 @@ async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; pho
   } else {
     previousDue = (await customerAccount(prisma, o.userId)).due;
   }
-  const rider = o.deliveryCodeId ? riders.get(o.deliveryCodeId) ?? null : null;
+  const rider = o.assignedRider?.rider ?? (o.deliveryCodeId ? riders.get(o.deliveryCodeId) ?? null : null);
   return {
     id: o.id,
     invoiceNo: o.invoiceNo,
