@@ -2,7 +2,7 @@
 // It may be typed or sent in other ways; these all become "+8801712345678":
 //   "+880 1712-345678", "8801712345678", "00880 1712 345 678", "01712 345678", "1712345678", "+88001712345678"
 // Spaces, dashes, dots and brackets are ignored. Not exactly 10 digits after +880 → null.
-const digitsOf = (v: string) => v.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6)).replace(/\D/g, "");
+export const digitsOf = (v: string) => v.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6)).replace(/\D/g, "");
 
 export function normalizeBdPhone(input: unknown): string | null {
   if (typeof input !== "string" && typeof input !== "number") return null;
@@ -17,10 +17,10 @@ export function normalizeBdPhone(input: unknown): string | null {
 
 export const PHONE_ERROR = "Enter a valid phone number: +880 and then exactly 10 digits, e.g. +8801712345678.";
 
-/** The number as it may stand in the database: +880…, or the older 01… form (rows not converted yet) */
+/** The number as it may stand in the database: +880…, or an older form (01… or the bare 10 digits) */
 export function phoneForms(input: string): string[] {
   const full = normalizeBdPhone(input);
-  return full ? [full, `0${full.slice(4)}`] : [input.trim()];
+  return full ? [full, `0${full.slice(4)}`, full.slice(4)] : [input.trim()];
 }
 
 /**
