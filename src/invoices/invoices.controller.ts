@@ -14,6 +14,7 @@ import { authenticate } from "../transport";
 import { calcInvoice, keptQty, termsOf, toPaisa, toTaka } from "../lib/invoice";
 import { customerAccount, paidPerOrder } from "../lib/payments";
 import { getAppSettings } from "../lib/offers";
+import { marketersOf, type MarketerContact } from "../lib/marketers";
 
 const orderSelect = {
   id: true,
@@ -58,7 +59,7 @@ const orderSelect = {
 type OrderRow = NonNullable<Awaited<ReturnType<typeof loadOrder>>>;
 const loadOrder = (where: { id: string } | { invoiceNo: string }) => prisma.order.findFirst({ where, select: orderSelect });
 
-async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; phone: string }>) {
+async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; phone: string }>, marketers: Map<string, MarketerContact>) {
   const inv = calcInvoice(o.items, termsOf(o));
   const lines = o.items
     .map((l) => {
@@ -106,6 +107,8 @@ async function buildInvoice(o: OrderRow, riders: Map<string, { name: string; pho
       route: o.deliveryCode?.code ?? null,
     },
     deliveryMan: rider,
+    // who brought this shop in
+    marketer: marketers.get(o.userId) ?? null,
     lines,
     totals: {
       qty: lines.reduce((s, l) => s + l.qty, 0),
@@ -150,12 +153,13 @@ export class InvoicesController {
       ridersByRoute(),
       prisma.order.findMany({ where: { id: { in: ids } }, select: orderSelect }),
     ]);
+    const marketers = await marketersOf(orders.map((o) => o.userId));
     // keep the order the admin selected them in
     const byId = new Map(orders.map((o) => [o.id, o]));
     const invoices = [];
     for (const id of ids) {
       const o = byId.get(id);
-      if (o) invoices.push(await buildInvoice(o, riders));
+      if (o) invoices.push(await buildInvoice(o, riders, marketers));
     }
     return {
       company: {
@@ -178,6 +182,6 @@ export class InvoicesController {
     const o = await loadOrder({ invoiceNo });
     // someone else's invoice looks exactly like a missing one
     if (!o || o.userId !== u.id) throw new NotFoundException("Order not found.");
-    return buildInvoice(o, await ridersByRoute());
+    return buildInvoice(o, await ridersByRoute(), await marketersOf([o.userId]));
   }
 }

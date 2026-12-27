@@ -92,6 +92,30 @@ model User {
   /// delivery man: orders pinned to him (see OrderRider) and his monthly pay settings
   riderOrders            OrderRider[]
   deliveryPay            DeliveryPay[]
+  /// who brought this shop in (their name and phone are printed on its invoices)
+  marketer               CustomerMarketer?
+}
+
+/// Marketing people. They have no login: an admin adds them, and a shop picks one when it signs up.
+model Marketer {
+  id        String             @id @default(cuid())
+  name      String
+  phone     String             @unique
+  /// off = no longer offered at sign-up; the shops they brought keep them
+  active    Boolean            @default(true)
+  createdAt DateTime           @default(now())
+  customers CustomerMarketer[]
+}
+
+/// Which marketer a shop belongs to (none or one). Its own table, so queries on User never depend on it.
+model CustomerMarketer {
+  userId     String   @id
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  marketerId String
+  marketer   Marketer @relation(fields: [marketerId], references: [id], onDelete: Restrict)
+  createdAt  DateTime @default(now())
+
+  @@index([marketerId])
 }
 
 /// Every time a shop's pin is set or moved: who, when, from where to where.
