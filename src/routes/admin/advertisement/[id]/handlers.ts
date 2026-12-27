@@ -1,5 +1,7 @@
 // /app/api/admin/advertisement/[id]/route.ts
 import { prisma } from "../../../../lib/prisma";
+import { correctMessage, withdrawMessage } from "../../../../lib/customer-messages";
+import { announceBanner, bannerMessage } from "../../../../lib/offer-messages";
 
 import { getServerSession } from '../../../../lib/context';
 
@@ -83,7 +85,13 @@ export async function PUT(
     data,
   });
 
-  return Response.json(updated);
+  // hidden → visible: customers are told (only the first time)
+  let phones: number | null = null;
+  if (updated.isVisible && !current.isVisible) phones = await announceBanner(updated);
+  else if (!updated.isVisible && current.isVisible) await withdrawMessage("BANNER", id);
+  else await correctMessage(bannerMessage(updated));
+
+  return Response.json({ ...updated, phones });
 }
 
 export async function DELETE(
@@ -96,5 +104,6 @@ export async function DELETE(
   }
   const { id } = await context.params;
   await prisma.advertisement.delete({ where: { id } });
+  await withdrawMessage("BANNER", id);
   return Response.json({ message: "Deleted" });
 }

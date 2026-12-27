@@ -1,11 +1,13 @@
-// Customer notifications. Today only one kind: "your order was delivered" (→ review popup).
+// The customer's bell: "your order was delivered" (→ review popup), reorder reminders, and the offers and
+// notices from customer-messages.ts.
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { emitToUser } from "./realtime";
+import { listMessages } from "./customer-messages";
 
 export type NotificationView = {
   id: string;
-  type: "ORDER_DELIVERED" | "REORDER_REMINDER";
+  type: "ORDER_DELIVERED" | "REORDER_REMINDER" | "OFFER" | "NOTICE";
   title: string;
   body: string;
   orderId: string | null;
@@ -13,6 +15,9 @@ export type NotificationView = {
   rating: number | null;
   read: boolean;
   createdAt: Date;
+  /** OFFER / NOTICE: page to open */
+  link?: string;
+  imageUrl?: string | null;
 };
 
 const taka = (n: number) =>
@@ -63,7 +68,7 @@ export async function notifyOrderDelivered(orderId: string) {
 }
 
 export async function listNotifications(userId: string, take = 20) {
-  const [rows, unread] = await Promise.all([
+  const [rows, unread, messages] = await Promise.all([
     prisma.notification.findMany({
       where: { userId },
       orderBy: { createdAt: "desc" },
@@ -71,6 +76,8 @@ export async function listNotifications(userId: string, take = 20) {
       include: { order: { select: { invoiceNo: true, reviewRating: true } } },
     }),
     prisma.notification.count({ where: { userId, readAt: null } }),
+    // offers and notices must never take the order messages down with them
+    listMessages(userId, take).catch((e) => (console.error("listMessages failed", e), { unread: 0, rows: [] })),
   ]);
   const items: NotificationView[] = rows.map((n) => ({
     id: n.id,
@@ -83,5 +90,20 @@ export async function listNotifications(userId: string, take = 20) {
     read: !!n.readAt,
     createdAt: n.createdAt,
   }));
-  return { unread, items };
+  for (const m of messages.rows)
+    items.push({
+      id: m.id,
+      type: m.kind === "NOTICE" ? "NOTICE" : "OFFER",
+      title: m.title,
+      body: m.body,
+      orderId: null,
+      invoiceNo: null,
+      rating: null,
+      read: m.read,
+      createdAt: m.createdAt,
+      link: m.link,
+      imageUrl: m.imageUrl,
+    });
+  items.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  return { unread: unread + messages.unread, items: items.slice(0, take) };
 }

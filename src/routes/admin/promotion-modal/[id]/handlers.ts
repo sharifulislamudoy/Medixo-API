@@ -1,4 +1,6 @@
 import { prisma } from "../../../../lib/prisma";
+import { correctMessage, withdrawMessage } from "../../../../lib/customer-messages";
+import { announcePromotion, promotionMessage } from "../../../../lib/offer-messages";
 
 import { getServerSession } from '../../../../lib/context';
 
@@ -33,6 +35,9 @@ export async function PUT(
     }
   }
 
+  const before = await prisma.promotionModal.findUnique({ where: { id }, select: { isVisible: true } });
+  if (!before) return Response.json({ error: "Not found" }, { status: 404 });
+
   const updated = await prisma.promotionModal.update({
     where: { id },
     data: {
@@ -43,7 +48,13 @@ export async function PUT(
     },
   });
 
-  return Response.json(updated);
+  // hidden → visible: customers are told (only the first time)
+  let phones: number | null = null;
+  if (updated.isVisible && !before.isVisible) phones = await announcePromotion(updated);
+  else if (!updated.isVisible && before.isVisible) await withdrawMessage("PROMOTION", id);
+  else await correctMessage(promotionMessage(updated));
+
+  return Response.json({ ...updated, phones });
 }
 
 export async function DELETE(
@@ -61,6 +72,8 @@ export async function DELETE(
   await prisma.promotionModal.delete({
     where: { id },
   });
+
+  await withdrawMessage("PROMOTION", id);
 
   return Response.json({ message: "Deleted" });
 }

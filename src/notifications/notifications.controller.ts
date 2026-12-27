@@ -2,8 +2,10 @@
 //   Customer: my notifications + unread count          GET  notifications
 //             mark read (all, or the ids given)        POST notifications/read  {ids?}
 //             one-time ticket for the live socket      POST notifications/socket-ticket
+//             ticket for offers and notices to all     POST notifications/customers-ticket
+//             phone notifications                      GET  push/key, POST push/subscribe
 //   Admin:    reviews with summary and star filter     GET  admin/reviews?stars=&q=
-import { Body, Controller, ForbiddenException, Get, Post, Query, Req, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Post, Query, Req, ServiceUnavailableException } from "@nestjs/common";
 import { phoneSearch } from "../lib/phone";
 import type { Request } from "express";
 import { Prisma } from "@prisma/client";
@@ -11,6 +13,8 @@ import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 import { listNotifications } from "../lib/notifications";
 import { issueTicket } from "../lib/realtime";
+import { markMessagesSeen } from "../lib/customer-messages";
+import { pushPublicKey, readSubscription, saveSubscription } from "../lib/push";
 
 async function customer(req: Request) {
   const u = await authenticate(req);
@@ -34,6 +38,8 @@ export class NotificationsController {
       where: { userId: me.id, readAt: null, ...(ids ? { id: { in: ids } } : {}) },
       data: { readAt: new Date() },
     });
+    // offers and notices are marked together, when the bell is opened
+    if (!ids) await markMessagesSeen(me.id);
     return { marked: r.count };
   }
 
@@ -44,6 +50,29 @@ export class NotificationsController {
     // live updates not set up: the bell keeps checking on its timer
     if (!t) throw new ServiceUnavailableException("Live updates are not configured.");
     return t;
+  }
+
+  @Post("notifications/customers-ticket")
+  async customersTicket(@Req() req: Request) {
+    await customer(req);
+    const t = issueTicket("customers");
+    if (!t) throw new ServiceUnavailableException("Live updates are not configured.");
+    return t;
+  }
+
+  @Get("push/key")
+  async pushKey(@Req() req: Request) {
+    await customer(req);
+    return { publicKey: await pushPublicKey() };
+  }
+
+  @Post("push/subscribe")
+  async subscribe(@Req() req: Request, @Body() b: unknown) {
+    const me = await customer(req);
+    const s = readSubscription(b);
+    if (!s) throw new BadRequestException("This browser cannot get notifications.");
+    await saveSubscription(me.id, s);
+    return { ok: true };
   }
 
   @Get("admin/reviews")

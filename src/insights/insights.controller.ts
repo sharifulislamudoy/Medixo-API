@@ -15,6 +15,8 @@ import { authenticate } from "../transport";
 import { productDemand, productShops } from "../lib/demand";
 import { myTier } from "../lib/tiers";
 import { dhakaDayKey } from "../lib/dhaka-time";
+import { withdrawMessage } from "../lib/customer-messages";
+import { announcePersonalOffer } from "../lib/offer-messages";
 
 const OFFSET = 6 * 3600e3;
 const DAY = 864e5;
@@ -168,7 +170,9 @@ export class InsightsController {
         createdById: me.id,
       },
     });
-    return (await withProducts([offer]))[0];
+    const given = (await withProducts([offer]))[0];
+    await announcePersonalOffer(offer, given.products.map((p) => p.name));
+    return given;
   }
 
   @Post("admin/offers/:id/cancel")
@@ -178,7 +182,9 @@ export class InsightsController {
     if (!o) throw new NotFoundException("Offer not found.");
     if (o.cancelledAt) return o;
     // orders already processed with it keep it (their terms are written on them)
-    return prisma.customerOffer.update({ where: { id }, data: { cancelledAt: new Date() } });
+    const cancelled = await prisma.customerOffer.update({ where: { id }, data: { cancelledAt: new Date() } });
+    await withdrawMessage("PERSONAL_OFFER", id);
+    return cancelled;
   }
 
   @Get("admin/offer-products")
