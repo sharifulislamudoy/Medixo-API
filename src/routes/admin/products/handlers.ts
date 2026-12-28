@@ -5,6 +5,7 @@ import { generateNextSKU } from "../../../lib/sku";
 import { slugify, generateUniqueSlug } from "../../../lib/slugify";
 import { imageFieldsFor } from "../../../lib/image-health";
 import { hasPriceInput, PriceInputError, readPriceInput, setProductPrices } from "../../../lib/price-set";
+import { OrderLimitInputError, readOrderLimit } from "../../../lib/order-limit";
 import { autoPrice, getSettings } from "../../../lib/pricing";
 
 export async function GET() {
@@ -42,10 +43,12 @@ export async function POST(req: Request) {
   const body = await req.json();
   const { name, category, genericName, brandName, image, stock } = body;
   let prices: ReturnType<typeof readPriceInput>;
+  let orderLimit: number | undefined; // not sent = the default (5)
   try {
     prices = readPriceInput(body);
+    orderLimit = readOrderLimit(body.orderLimit);
   } catch (e) {
-    if (e instanceof PriceInputError) return Response.json({ error: e.message }, { status: 400 });
+    if (e instanceof PriceInputError || e instanceof OrderLimitInputError) return Response.json({ error: e.message }, { status: 400 });
     throw e;
   }
   if (prices.mrp && prices.sellPrice && prices.sellPrice > prices.mrp)
@@ -97,6 +100,7 @@ export async function POST(req: Request) {
         profitMargin: 0,
         costMargin: null,
         sellPrice: 0,
+        orderLimit,
       },
       include: { generic: true, brand: true },
     });

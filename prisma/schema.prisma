@@ -270,6 +270,8 @@ model Product {
   costMargin        Float?
   status            Boolean           @default(true)
   availability      Boolean           @default(true)
+  /// Most boxes one shop can have on order at a time (all undelivered orders together). See src/lib/order-limit.ts
+  orderLimit        Int               @default(5)
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
   stock             Stock?
@@ -619,6 +621,9 @@ model SiteSettings {
   minFirstOrderAmount Float     @default(0)
   orderOffStart       DateTime?
   orderOffEnd         DateTime?
+  // Until when a shop can order for that day's Morning / Evening delivery: minutes after midnight (Dhaka)
+  morningCutoffMinutes Int      @default(360)
+  eveningCutoffMinutes Int      @default(720)
 }
 
 model HomeSection {

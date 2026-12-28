@@ -4,11 +4,14 @@
 //           POST   admin/marketers                {name, phone}
 //           PATCH  admin/marketers/:id            {name?, phone?, active?}
 //           DELETE admin/marketers/:id            only when no shop is under them (otherwise turn them off)
+//           GET    admin/marketers/:id/shops      the shops under them, with how much each has ordered
 //           GET    admin/customers/:id/marketer   PUT {marketerId | null}
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { orIfMissing } from "../lib/marketers";
 import { PHONE_ERROR, normalizeBdPhone, phoneForms } from "../lib/phone";
+import { toPaisa, toTaka } from "../lib/invoice";
+import { dueByCustomer } from "../lib/payments";
 import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 
@@ -89,6 +92,43 @@ export class MarketersController {
     await admin(req);
     await save(prisma.marketer.delete({ where: { id } }));
     return { ok: true };
+  }
+
+  /** Orders and amounts are everything ordered so far except cancelled orders; amounts are after returns and discounts. */
+  @Get("admin/marketers/:id/shops")
+  async shops(@Req() req: Request, @Param("id") id: string) {
+    await admin(req);
+    const marketer = await save(
+      prisma.marketer.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          customers: { select: { user: { select: { id: true, name: true, shopName: true, phone: true, address: true, status: true, createdAt: true } } } },
+        },
+      }),
+    );
+    if (!marketer) throw new NotFoundException("Marketing person not found.");
+    const users = marketer.customers.map((c) => c.user);
+    const ids = users.map((u) => u.id);
+    const [orders, dues] = await Promise.all([
+      prisma.order.groupBy({ by: ["userId"], where: { userId: { in: ids }, status: { not: "CANCELLED" } }, _count: { _all: true }, _sum: { totalAmount: true }, _max: { orderDate: true } }),
+      dueByCustomer(prisma, ids),
+    ]);
+    const byUser = new Map(orders.map((o) => [o.userId, o]));
+    const shops = users
+      .map(({ createdAt, ...u }) => {
+        const o = byUser.get(u.id);
+        return { ...u, joinedAt: createdAt, orders: o?._count._all ?? 0, amount: toTaka(toPaisa(o?._sum.totalAmount ?? 0)), lastOrderAt: o?._max.orderDate ?? null, due: Math.max(0, dues.get(u.id) ?? 0) };
+      })
+      .sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+    const sum = (k: "amount" | "due") => toTaka(shops.reduce((s, x) => s + toPaisa(x[k]), 0));
+    return {
+      marketer: { id: marketer.id, name: marketer.name, phone: marketer.phone },
+      shops,
+      totals: { shops: shops.length, orders: shops.reduce((s, x) => s + x.orders, 0), amount: sum("amount"), due: sum("due") },
+    };
   }
 
   @Get("admin/customers/:id/marketer")

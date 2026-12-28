@@ -41,6 +41,11 @@ export const viewControllers = [
     if (!slug) return Response.json({error:"Missing slug"},{status:400});
     return Response.json(await queries.readPublicProductsSlugProductFindunique3(slug));
   }),
+  endpoint("GET", "views/related-products", "SHOP_OWNER", async request => {
+    const slug = new URL(request.url).searchParams.get("slug");
+    if (!slug) return Response.json({error:"Missing slug"},{status:400});
+    return Response.json(await queries.readRelatedProducts(slug));
+  }),
   endpoint("GET", "views/public-advertisement-slug-advertisement-findUnique", "SHOP_OWNER", async request => {
     const search = new URL(request.url).searchParams;
     const slug = search.get("slug");

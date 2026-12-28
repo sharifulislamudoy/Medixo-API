@@ -7,6 +7,7 @@ import { Prisma, ProductCategory } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 import { analyse, getSettings, type PriceAnalysis } from "../lib/pricing";
+import { OrderLimitInputError, readOrderLimit } from "../lib/order-limit";
 import { cleanMoney, toPaisa } from "../lib/invoice";
 import { BulkInputError, bulkPriceFor, checkAction, describeAction, SKIP_TEXT, type BulkAction } from "../lib/bulk-price";
 
@@ -63,6 +64,7 @@ const select = {
   image: true,
   imageStatus: true,
   status: true,
+  orderLimit: true,
   mrp: true,
   costPrice: true,
   sellPrice: true,
@@ -230,6 +232,24 @@ export class CatalogController {
     if (!p) throw new NotFoundException("Product not found.");
     const all = await loadCatalog({});
     return all.find((x) => x.id === id);
+  }
+
+  /** One order limit for many products: the ticked ones, or everything matching the filter */
+  @Post("admin/catalog/order-limit")
+  async orderLimit(@Req() req: Request, @Body() b: BulkTarget & { orderLimit?: unknown }) {
+    await admin(req);
+    let orderLimit: number | undefined;
+    try {
+      orderLimit = readOrderLimit(b?.orderLimit);
+    } catch (e) {
+      if (e instanceof OrderLimitInputError) throw new BadRequestException(e.message);
+      throw e;
+    }
+    if (orderLimit === undefined) throw new BadRequestException("Type the order limit.");
+    const items = await bulkTargets(b, prisma);
+    if (!items.length) throw new BadRequestException("No products match.");
+    const { count } = await prisma.product.updateMany({ where: { id: { in: items.map((p) => p.id) } }, data: { orderLimit } });
+    return { updated: count, orderLimit };
   }
 
   /** Bulk rule, dry run: what would change. Nothing is saved. */
