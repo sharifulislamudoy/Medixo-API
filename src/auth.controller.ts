@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { prisma } from "./lib/prisma";
 import { authenticate, digest, lifetime } from "./transport";
 import { clientOf, endLogins } from "./lib/login-events";
-import { normalizeBdPhone } from "./lib/phone";
+import { digitsOf, phoneForms } from "./lib/phone";
 @Controller("auth")
 export class AuthController {
   @Post("login") @HttpCode(200)
@@ -13,14 +13,26 @@ export class AuthController {
     const {phone,password,role} = body;
     if (typeof phone !== "string" || typeof password !== "string" || !["ADMIN","SHOP_OWNER","DELIVERY_BOY"].includes(String(role))) throw new BadRequestException();
     const client = clientOf(req, body.deviceId);
-    // "+880 1711-234567", "8801711234567" and "01711 234567" are all the same number
-    const normalized = normalizeBdPhone(phone);
-    const user =
-      (normalized ? await prisma.user.findUnique({where:{phone:normalized}}) : null) ??
-      await prisma.user.findUnique({where:{phone:phone.trim()}}); // an old account saved in another form
+    // "+880 1711-234567", "8801711234567" and "01711 234567" are all the same number. Two old accounts can
+    // still hold it in different forms: the one with this role and password signs in.
+    let accounts = await prisma.user.findMany({where:{phone:{in:[...new Set([...phoneForms(phone),phone.trim()])]}}});
+    // an old account whose saved number is not 10 digits: compare digits only, without 880 and 0 in front
+    // (the sign-in page may have dropped them)
+    const digits = digitsOf(phone).replace(/^(00)?(880)?0*/, "");
+    if (!accounts.length && digits) {
+      const odd = await prisma.$queryRaw<{id:string}[]>`SELECT id FROM "User" WHERE regexp_replace(regexp_replace(phone, '[^0-9]', '', 'g'), '^(00)?(880)?0*', '') = ${digits} LIMIT 5`;
+      if (odd.length) accounts = await prisma.user.findMany({where:{id:{in:odd.map(o => o.id)}}});
+    }
+    let user = accounts.find(a => a.role === role) ?? accounts[0];
+    let matched = false;
+    for (const a of accounts) {
+      if (a.role !== role || !(await bcrypt.compare(password,a.password))) continue;
+      user = a; matched = true;
+      break;
+    }
     const failed = async (failReason: string) =>
       prisma.loginEvent.create({data:{userId:user?.id ?? null,phone:phone.slice(0,30),role:String(role),success:false,failReason,...client}}).catch(() => {});
-    if (!user || user.role !== role || !(await bcrypt.compare(password,user.password))) {
+    if (!user || !matched) {
       await failed("WRONG_PASSWORD");
       throw new UnauthorizedException("Incorrect phone or password for this portal");
     }
