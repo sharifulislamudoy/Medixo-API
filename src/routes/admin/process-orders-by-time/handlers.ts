@@ -3,6 +3,7 @@ import { prisma } from '../../../lib/prisma';
 import { Prisma } from '@prisma/client';
 import { recalcOrder, toPaisa } from '../../../lib/invoice';
 import { applyProcessingOffer, getAppSettings } from '../../../lib/offers';
+import { normalizeBdPhone } from '../../../lib/phone';
 import { findDuplicateGroups, resolveDuplicates } from '../../../lib/order-checks';
 import { EVERY_ORDER, readRun, runWhere, splitByDelivery, type DeliveryRun } from '../../../lib/delivery-slot';
 
@@ -127,7 +128,7 @@ export async function mergeProcessingOrders(
   // Group by customerPhone, then by delivery: a morning and an evening order stay two invoices
   const shops = new Map<string, any[]>();
   for (const order of orders) {
-    const key = order.customerPhone;
+    const key = normalizeBdPhone(order.customerPhone) ?? order.customerPhone;
     if (!shops.has(key)) shops.set(key, []);
     shops.get(key)!.push(order);
   }

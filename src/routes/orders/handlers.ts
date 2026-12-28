@@ -6,6 +6,7 @@ import { moveStock, customerLabel } from "../../lib/stock";
 import { dhakaDayStart } from "../../lib/dhaka-time";
 import { refreshOffers } from "../../lib/offers";
 import { alertNewOrder } from "../../lib/telegram";
+import { normalizeBdPhone } from "../../lib/phone";
 import { cutoffPassed, deliveryOptions, readDay, readSlot, slotCutoffs } from "../../lib/delivery-slot";
 import { limitResponse, OrderLimitError, orderLimits } from "../../lib/order-limit";
 import { NO_OFFER, calcInvoicePaisa, cleanMoney, roundTakaPaisa, toPaisa, toTaka } from "../../lib/invoice";
@@ -163,7 +164,7 @@ export async function POST(req: Request) {
           customerName: user.name,
           customerShopName: user.shopName,
           customerAddress: user.address,
-          customerPhone: user.phone,
+          customerPhone: normalizeBdPhone(user.phone) ?? user.phone,
           deliveryDate,
           deliverySlot: slot,
           // payable before offers (whole taka); refreshOffers below sets the real total

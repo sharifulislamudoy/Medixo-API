@@ -1,4 +1,5 @@
 // Supplier (vendor) details: contact + how we pay them (bank transfer or mobile banking).
+import { PHONE_ERROR, normalizeBdPhone } from "./phone";
 // One checker for "add vendor" and "edit vendor", so both accept exactly the same data.
 export const MOBILE_BANKING = ["bKash", "Nagad", "Rocket", "Upay"] as const;
 
@@ -12,6 +13,14 @@ function text(v: unknown, max: number, label: string) {
   return t || null;
 }
 
+function phone(v: unknown, label: string) {
+  const t = text(v, 30, label);
+  if (!t) return null;
+  const p = normalizeBdPhone(t);
+  if (!p) throw new VendorInputError(`${label}: ${PHONE_ERROR}`);
+  return p;
+}
+
 /** Validates and cleans the fields. `partial` = only fields that were sent are returned (edit). */
 export function vendorData(b: Record<string, unknown>, { partial = false } = {}) {
   const has = (k: string) => !partial || k in b;
@@ -22,11 +31,7 @@ export function vendorData(b: Record<string, unknown>, { partial = false } = {})
     out.name = name;
   }
   if (has("shopName")) out.shopName = text(b.shopName, 200, "Shop / company");
-  if (has("phone")) {
-    const p = text(b.phone, 20, "Phone");
-    if (p && !/^\+?[0-9 -]{6,20}$/.test(p)) throw new VendorInputError("Phone: digits only.");
-    out.phone = p;
-  }
+  if (has("phone")) out.phone = phone(b.phone, "Phone");
   if (has("email")) {
     const e = text(b.email, 200, "Email")?.toLowerCase() ?? null;
     if (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new VendorInputError("Email is not valid.");
@@ -51,11 +56,7 @@ export function vendorData(b: Record<string, unknown>, { partial = false } = {})
     if (t && !(MOBILE_BANKING as readonly string[]).includes(t)) throw new VendorInputError("Mobile banking: bKash, Nagad, Rocket or Upay.");
     out.mobileBankingType = t;
   }
-  if (has("mobileBankingNumber")) {
-    const n = text(b.mobileBankingNumber, 20, "Mobile banking number")?.replace(/[\s-]+/g, "") ?? null;
-    if (n && !/^(?:\+?88)?01[3-9]\d{8}$/.test(n)) throw new VendorInputError("Mobile banking number: 11 digits, starts with 01.");
-    out.mobileBankingNumber = n;
-  }
+  if (has("mobileBankingNumber")) out.mobileBankingNumber = phone(b.mobileBankingNumber, "Mobile banking number");
   if (has("notes")) out.notes = text(b.notes, 1000, "Notes");
   // a bank account needs a bank; mobile banking needs both type and number
   const bank = partial ? null : out;

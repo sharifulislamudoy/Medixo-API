@@ -9,9 +9,9 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Put, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { orIfMissing } from "../lib/marketers";
+import { PHONE_ERROR, normalizeBdPhone, phoneForms } from "../lib/phone";
 import { toPaisa, toTaka } from "../lib/invoice";
 import { dueByCustomer } from "../lib/payments";
-import { PHONE_ERROR, normalizeBdPhone } from "../lib/phone";
 import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 
@@ -29,6 +29,12 @@ function cleanName(v: unknown) {
 function cleanPhone(v: unknown) {
   const phone = normalizeBdPhone(v);
   if (!phone) throw new BadRequestException(PHONE_ERROR);
+  return phone;
+}
+/** The same number may still be saved in its older 01… form, which the unique index cannot see */
+async function checkFree(phone: string, exceptId?: string) {
+  const taken = await prisma.marketer.findFirst({ where: { phone: { in: phoneForms(phone) }, id: exceptId ? { not: exceptId } : undefined }, select: { id: true } });
+  if (taken) throw new ConflictException("Another marketing person has this phone number.");
   return phone;
 }
 /** database errors the admin can do something about */
@@ -62,7 +68,7 @@ export class MarketersController {
   @Post("admin/marketers")
   async create(@Req() req: Request, @Body() b: Input) {
     await admin(req);
-    return save(prisma.marketer.create({ data: { name: cleanName(b?.name), phone: cleanPhone(b?.phone) } }));
+    return save(prisma.marketer.create({ data: { name: cleanName(b?.name), phone: await save(checkFree(cleanPhone(b?.phone))) } }));
   }
 
   @Patch("admin/marketers/:id")
@@ -74,7 +80,7 @@ export class MarketersController {
         where: { id },
         data: {
           name: b?.name === undefined ? undefined : cleanName(b.name),
-          phone: b?.phone === undefined ? undefined : cleanPhone(b.phone),
+          phone: b?.phone === undefined ? undefined : await save(checkFree(cleanPhone(b.phone), id)),
           active: b?.active as boolean | undefined,
         },
       }),
