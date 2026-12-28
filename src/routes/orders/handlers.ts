@@ -6,7 +6,7 @@ import { moveStock, customerLabel } from "../../lib/stock";
 import { dhakaDayStart } from "../../lib/dhaka-time";
 import { refreshOffers } from "../../lib/offers";
 import { alertNewOrder } from "../../lib/telegram";
-import { cutoffPassed, deliveryOptions, readDay, readSlot } from "../../lib/delivery-slot";
+import { cutoffPassed, deliveryOptions, readDay, readSlot, slotCutoffs } from "../../lib/delivery-slot";
 import { NO_OFFER, calcInvoicePaisa, cleanMoney, roundTakaPaisa, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
@@ -48,7 +48,7 @@ export async function POST(req: Request) {
     const day = readDay(deliveryDay);
     if (deliverySlot !== undefined || deliveryDay !== undefined) {
       if (!slot || !day) return Response.json({ error: 'Choose a delivery date and Morning or Evening.' }, { status: 400 });
-      if (!deliveryOptions(now, isAfterCutoff).some((o) => o.day === deliveryDay && o.slots.includes(slot)))
+      if (!deliveryOptions(now, slotCutoffs(settings)).some((o) => o.day === deliveryDay && o.slots.includes(slot)))
         return Response.json({ error: 'That delivery time is no longer available. Please choose another one.', code: 'DELIVERY_SLOT' }, { status: 409 });
     }
 
