@@ -270,7 +270,7 @@ model Product {
   costMargin        Float?
   status            Boolean           @default(true)
   availability      Boolean           @default(true)
-  /// Most boxes one shop can order for one delivery (day + slot). See src/lib/order-limit.ts
+  /// Most boxes one shop can have on order at a time (all undelivered orders together). See src/lib/order-limit.ts
   orderLimit        Int               @default(5)
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt

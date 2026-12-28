@@ -153,7 +153,7 @@ export async function POST(req: Request) {
         SELECT COALESCE(MAX("invoiceNo"::bigint), 0) + 1 AS next FROM "Order"
         WHERE "invoiceNo" ~ '^[0-9]+$'`;
       // checked after the lock above, so two orders sent at the same moment are both counted
-      const limits = await orderLimits(tx, { userId: session.user.id, productIds, delivery: { deliveryDate, deliverySlot: slot } });
+      const limits = await orderLimits(tx, { userId: session.user.id, productIds });
       const over = orderItemsData.filter((l) => l.quantity > limits.get(l.productId)!.allowed).map((l) => limits.get(l.productId)!);
       if (over.length) throw new OrderLimitError(over);
       const invoiceNo = String(row.next).padStart(4, "0");

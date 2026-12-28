@@ -1,11 +1,10 @@
 // src/lib/order-limit.ts — how many boxes of a product one shop can order
-//   Product.orderLimit (5 unless the admin changes it) counts per shop and per delivery: the same day and the same
-//   Morning / Evening. All of the shop's orders for that delivery are added together, so splitting an order does not help.
+//   Product.orderLimit (5 unless the admin changes it) counts per shop over all its orders that are not delivered yet,
+//   whatever their day and slot. So a shop cannot stock up at the old price with many orders or orders for later days.
 // Only what a shop orders itself is limited. An admin can still enter or edit a bigger order for a shop.
-import type { DeliverySlot, Prisma } from "@prisma/client";
-import { dhakaDayStart } from "./dhaka-time";
+import type { Prisma } from "@prisma/client";
 
-const DAY = 24 * 3600 * 1000;
+const NOT_DELIVERED = ["PENDING", "PROCESSING", "SHIPPED"] as const;
 export const MAX_ORDER_LIMIT = 9999;
 
 export class OrderLimitInputError extends Error {}
@@ -19,46 +18,33 @@ export function readOrderLimit(v: unknown): number | undefined {
   return n;
 }
 
-export type Delivery = { deliveryDate: Date; deliverySlot: DeliverySlot | null };
 export type LimitRow = {
   productId: string;
   name: string;
-  /** most boxes for one delivery */
+  /** most boxes at a time */
   limit: number;
-  /** boxes in the shop's other orders for the same delivery */
+  /** boxes in the shop's other orders that are not delivered yet */
   already: number;
   /** what this order can still have */
   allowed: number;
 };
 
-/**
- * The limit of each product for this shop and delivery. delivery null = not chosen yet: other orders are not counted.
- * An order without a slot (a page opened before slots existed) counts for both slots of its day.
- */
+/** The limit of each product for this shop, with what it already has on order */
 export async function orderLimits(
   tx: Prisma.TransactionClient,
-  q: { userId: string; productIds: string[]; delivery: Delivery | null; exceptOrderId?: string },
+  q: { userId: string; productIds: string[]; exceptOrderId?: string },
 ): Promise<Map<string, LimitRow>> {
   const products = await tx.product.findMany({ where: { id: { in: q.productIds } }, select: { id: true, name: true, orderLimit: true } });
-  const already = new Map<string, number>();
-  if (q.delivery) {
-    const from = dhakaDayStart(q.delivery.deliveryDate);
-    const rows = await tx.orderItem.groupBy({
-      by: ["productId"],
-      where: {
-        productId: { in: q.productIds },
-        order: {
-          userId: q.userId,
-          status: { not: "CANCELLED" },
-          deliveryDate: { gte: from, lt: new Date(from.getTime() + DAY) },
-          ...(q.delivery.deliverySlot ? { OR: [{ deliverySlot: q.delivery.deliverySlot }, { deliverySlot: null }] } : {}),
-          ...(q.exceptOrderId ? { id: { not: q.exceptOrderId } } : {}),
-        },
-      },
-      _sum: { quantity: true },
-    });
-    for (const r of rows) already.set(r.productId, r._sum.quantity ?? 0);
-  }
+  const rows = await tx.orderItem.groupBy({
+    by: ["productId"],
+    where: {
+      productId: { in: q.productIds },
+      order: { userId: q.userId, status: { in: [...NOT_DELIVERED] }, ...(q.exceptOrderId ? { id: { not: q.exceptOrderId } } : {}) },
+    },
+    _sum: { quantity: true, shortQuantity: true },
+  });
+  // boxes we could not buy are not coming, so they do not count
+  const already = new Map(rows.map((r) => [r.productId, (r._sum.quantity ?? 0) - (r._sum.shortQuantity ?? 0)]));
   return new Map(
     products.map((p) => {
       const had = already.get(p.id) ?? 0;
@@ -68,9 +54,9 @@ export async function orderLimits(
 }
 
 export function limitText(r: LimitRow) {
-  if (!r.already) return `${r.name}: you can order at most ${r.limit} for one delivery.`;
-  const rest = r.allowed ? `you can add ${r.allowed} more` : "you cannot add more";
-  return `${r.name}: at most ${r.limit} for one delivery. You already ordered ${r.already}, so ${rest}.`;
+  if (!r.already) return `${r.name}: you can order at most ${r.limit} at a time.`;
+  const rest = r.allowed ? `you can add ${r.allowed} more` : "you can order more after that is delivered";
+  return `${r.name}: at most ${r.limit} at a time. You already have ${r.already} on order, so ${rest}.`;
 }
 
 /** Thrown inside the order transaction, so nothing is saved */

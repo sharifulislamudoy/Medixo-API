@@ -189,7 +189,7 @@ export async function PUT(
       if (raised.length) {
         // the same lock as placing an order, so both are counted
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(684001)`;
-        const limits = await orderLimits(tx, { userId: order.userId, productIds: raised.map((l) => l.productId), delivery: order, exceptOrderId: id });
+        const limits = await orderLimits(tx, { userId: order.userId, productIds: raised.map((l) => l.productId), exceptOrderId: id });
         const over = raised.filter((l) => l.quantity > limits.get(l.productId)!.allowed).map((l) => limits.get(l.productId)!);
         if (over.length) throw new OrderLimitError(over);
       }

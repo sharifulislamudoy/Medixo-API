@@ -8,7 +8,7 @@ type Name = { name: string } | null;
 export type CardRow = { id: string; name: string; slug: string; image: string; mrp: number; sellPrice: number; generic: Name; brand: Name };
 export type ProductRow = CardRow & {
   category: ProductCategory; sku: string; availability: boolean; brandId: string | null; genericId: string | null; stock: number;
-  /** most boxes one shop can order for one delivery */
+  /** most boxes one shop can order at a time */
   orderLimit: number;
 };
 

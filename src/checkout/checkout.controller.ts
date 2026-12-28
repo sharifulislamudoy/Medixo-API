@@ -1,5 +1,5 @@
 // src/checkout/checkout.controller.ts — what the shop will pay, shown on the checkout page before ordering
-//   POST me/checkout/preview {items:[{id, quantity}], deliveryDay?, deliverySlot?}   also the order limit of each product
+//   POST me/checkout/preview {items:[{id, quantity}]}   also the order limit of each product
 //   GET  me/checkout/delivery   the delivery address and the days / slots the shop can choose
 // Uses the same offer rules as processing (decideOffers) and the same invoice maths (calcInvoicePaisa),
 // so the numbers match the invoice. Only this bag is counted: other orders of today are added together
@@ -11,7 +11,7 @@ import { authenticate } from "../transport";
 import { calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../lib/invoice";
 import { decideOffers, getAppSettings } from "../lib/offers";
 import { orderLimits } from "../lib/order-limit";
-import { deliveryOptions, readDay, readSlot, slotCutoffs } from "../lib/delivery-slot";
+import { deliveryOptions, slotCutoffs } from "../lib/delivery-slot";
 
 @Controller("me/checkout")
 export class CheckoutController {
@@ -28,7 +28,7 @@ export class CheckoutController {
   }
 
   @Post("preview")
-  async preview(@Req() req: Request, @Body() b: { items?: unknown; deliveryDay?: unknown; deliverySlot?: unknown }) {
+  async preview(@Req() req: Request, @Body() b: { items?: unknown }) {
     const u = await authenticate(req);
     if (u.role !== "SHOP_OWNER") throw new ForbiddenException();
     const raw = Array.isArray(b?.items) ? b.items : [];
@@ -50,9 +50,7 @@ export class CheckoutController {
         faultReturnQuantity: 0,
         extraDiscountPercent: 0,
       }));
-    const day = readDay(b.deliveryDay);
-    const slot = readSlot(b.deliverySlot);
-    const limits = await orderLimits(prisma, { userId: u.id, productIds: items.map((i) => i.id), delivery: day && slot ? { deliveryDate: day, deliverySlot: slot } : null });
+    const limits = await orderLimits(prisma, { userId: u.id, productIds: items.map((i) => i.id) });
     const settings = await getAppSettings(prisma);
     const d = await decideOffers(prisma, { userId: u.id, orderDate: new Date(), items: lines }, settings);
     for (const l of lines) l.extraDiscountPercent = d.extraFor.get(l.productId)?.percent ?? 0;
