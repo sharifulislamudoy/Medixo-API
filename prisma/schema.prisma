@@ -619,6 +619,9 @@ model SiteSettings {
   minFirstOrderAmount Float     @default(0)
   orderOffStart       DateTime?
   orderOffEnd         DateTime?
+  // Until when a shop can order for that day's Morning / Evening delivery: minutes after midnight (Dhaka)
+  morningCutoffMinutes Int      @default(360)
+  eveningCutoffMinutes Int      @default(720)
 }
 
 model HomeSection {
