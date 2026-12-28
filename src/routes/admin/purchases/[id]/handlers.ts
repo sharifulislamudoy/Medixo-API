@@ -1,4 +1,5 @@
 import { addToAverageCost } from "../../../../lib/avg-cost";
+import { lastCosts } from "../../../../lib/last-costs";
 import { protectPrice } from "../../../../lib/pricing";
 import { getServerSession } from '../../../../lib/context';
 import { prisma } from "../../../../lib/prisma";
@@ -35,7 +36,11 @@ export async function GET(
       },
     });
     if (!purchase) return Response.json({ error: "Not found" }, { status: 404 });
-    return Response.json(purchase);
+    const costs = await lastCosts(purchase.items.map((i) => i.productId), id);
+    return Response.json({
+      ...purchase,
+      items: purchase.items.map((i) => ({ ...i, lastCosts: costs[i.productId] ?? [] })),
+    });
   } catch (error) {
     return Response.json({ error: "Failed to fetch" }, { status: 500 });
   }
