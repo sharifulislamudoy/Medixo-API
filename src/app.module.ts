@@ -15,6 +15,7 @@ import {DuesController} from "./dues/dues.controller";
 import {ReorderController} from "./reorder/reorder.controller";
 import {InsightsController} from "./insights/insights.controller";
 import {InvoicesController} from "./invoices/invoices.controller";
+import {PackingController} from "./packing/packing.controller";
 import {CheckoutController} from "./checkout/checkout.controller";
 import {AdminOrdersController} from "./orders-admin/admin-orders.controller";
 import {SessionsReportController} from "./reports/sessions.controller";
@@ -36,5 +37,5 @@ import { prisma } from "./lib/prisma";
 import { MediaController } from "./media.controller";
 @Controller("health")
 class HealthController { @Get() async health() { await prisma.$queryRaw`SELECT 1`; return {ok:true}; } }
-@Module({controllers:[SupplierAccounts,BoardController,BuyingController,SupplierInvoicesController,PricingController,CatalogController,RiderController,SharingController,CustomersController,NotificationsController,NoticesController,DuesController,ReorderController,InsightsController,InvoicesController,SessionsReportController,PnlReportController,VisitsReportController,LocationsController,MarketersController,RealtimeController,CheckoutController,AdminOrdersController,ImagesController,HomeController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
+@Module({controllers:[SupplierAccounts,BoardController,BuyingController,SupplierInvoicesController,PricingController,CatalogController,RiderController,SharingController,CustomersController,NotificationsController,NoticesController,DuesController,ReorderController,InsightsController,InvoicesController,PackingController,SessionsReportController,PnlReportController,VisitsReportController,LocationsController,MarketersController,RealtimeController,CheckoutController,AdminOrdersController,ImagesController,HomeController,HealthController, MediaController, AuthController, ...extraControllers, ...viewControllers, ...routeControllers]})
 export class AppModule {}
