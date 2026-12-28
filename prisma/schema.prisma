@@ -270,6 +270,8 @@ model Product {
   costMargin        Float?
   status            Boolean           @default(true)
   availability      Boolean           @default(true)
+  /// Most boxes one shop can have on order at a time (all undelivered orders together). See src/lib/order-limit.ts
+  orderLimit        Int               @default(5)
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
   stock             Stock?
@@ -936,7 +938,7 @@ model AppSettings {
   /// Printed invoice header and the link in its barcode
   invoiceCompany      String   @default("Medixo")
   invoiceAddress      String   @default("747, East Jurain, Dhaka 1204")
-  invoicePhone        String   @default("019953222033")
+  invoicePhone        String   @default("+8801995322033")
   invoiceEmail        String   @default("office.medixo@gmail.com")
   /// printed on the invoice under the address
   invoiceWebsite      String   @default("https://medixo.vercel.app")

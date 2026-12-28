@@ -82,9 +82,10 @@ export class CustomersController {
   @Put("admin/settings")
   async saveSettings(@Req() req: Request, @Body() b: Record<string, unknown>) {
     await admin(req);
+    const { invoicePhone } = await getAppSettings(prisma);
     let v;
     try {
-      v = readSettings({ ...DEFAULT_SETTINGS, ...b });
+      v = readSettings({ ...DEFAULT_SETTINGS, ...b }, invoicePhone);
     } catch (e) {
       if (e instanceof SettingsError) throw new BadRequestException(e.message);
       throw e;

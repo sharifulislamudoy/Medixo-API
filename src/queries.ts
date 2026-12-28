@@ -1,5 +1,7 @@
 import { mineWhere } from "./lib/rider-orders";
+import { Prisma } from "@prisma/client";
 import { prisma } from "./lib/prisma";
+import { readVisibleProducts } from "./lib/product-cards";
 import type { Actor } from "./lib/context";
 import { startOfToday, endOfToday } from "date-fns";
 
@@ -70,12 +72,27 @@ export async function readPublicProductsSlugProductFindmany2(genericId: string, 
 }
 
 export async function readPublicProductsSlugProductFindunique3(slug: string) {
-  return prisma.product.findUnique({
-    where: { slug, status:true, sellPrice: { gt: 0 } },
-    select: { id:true, name:true, slug:true, category:true, image:true, mrp:true, sellPrice:true,
-      availability:true, brandId:true, genericId:true, brand:{select:{name:true}},
-      generic:{select:{name:true}}, stock:{select:{quantity:true}} },
-  });
+  const [product] = await readVisibleProducts(Prisma.sql`p.slug = ${slug}`);
+  if (!product) return null;
+  const { sku, ...shown } = product;
+  return { ...shown, stock: { quantity: product.stock } };
+}
+
+/** Product page, below the product: same generic (similar), and same company with another generic (suggested) */
+export async function readRelatedProducts(slug: string) {
+  // the same company or the same generic as the product with this slug, 10 of each
+  const rows = await readVisibleProducts(Prisma.sql`p.id IN (
+    (SELECT x.id FROM "Product" x JOIN "Product" me ON me.slug = ${slug} AND x."genericId" = me."genericId"
+      WHERE x.id <> me.id AND x.status AND x."sellPrice" > 0 LIMIT 10)
+    UNION ALL
+    (SELECT x.id FROM "Product" x JOIN "Product" me ON me.slug = ${slug} AND x."brandId" = me."brandId" AND x."genericId" <> me."genericId"
+      WHERE x.status AND x."sellPrice" > 0 LIMIT 10)
+    UNION ALL
+    SELECT me.id FROM "Product" me WHERE me.slug = ${slug})`);
+  const me = rows.find((p) => p.slug === slug);
+  if (!me?.genericId) return { similar: [], suggested: [] };
+  const others = rows.filter((p) => p.id !== me.id);
+  return { similar: others.filter((p) => p.genericId === me.genericId), suggested: others.filter((p) => p.genericId !== me.genericId) };
 }
 
 export async function readPublicAdvertisementSlugAdvertisementFindunique(slug: string) {

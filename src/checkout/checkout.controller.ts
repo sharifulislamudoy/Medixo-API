@@ -1,5 +1,5 @@
 // src/checkout/checkout.controller.ts — what the shop will pay, shown on the checkout page before ordering
-//   POST me/checkout/preview {items:[{id, quantity}]}
+//   POST me/checkout/preview {items:[{id, quantity}]}   also the order limit of each product
 //   GET  me/checkout/delivery   the delivery address and the days / slots the shop can choose
 // Uses the same offer rules as processing (decideOffers) and the same invoice maths (calcInvoicePaisa),
 // so the numbers match the invoice. Only this bag is counted: other orders of today are added together
@@ -10,6 +10,7 @@ import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 import { calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../lib/invoice";
 import { decideOffers, getAppSettings } from "../lib/offers";
+import { orderLimits } from "../lib/order-limit";
 import { deliveryOptions, slotCutoffs } from "../lib/delivery-slot";
 
 @Controller("me/checkout")
@@ -49,6 +50,7 @@ export class CheckoutController {
         faultReturnQuantity: 0,
         extraDiscountPercent: 0,
       }));
+    const limits = await orderLimits(prisma, { userId: u.id, productIds: items.map((i) => i.id) });
     const settings = await getAppSettings(prisma);
     const d = await decideOffers(prisma, { userId: u.id, orderDate: new Date(), items: lines }, settings);
     for (const l of lines) l.extraDiscountPercent = d.extraFor.get(l.productId)?.percent ?? 0;
@@ -74,6 +76,7 @@ export class CheckoutController {
       round: toTaka(inv.round),
       total: toTaka(inv.total),
       nextOffer,
+      limits: [...limits.values()],
     };
   }
 }
