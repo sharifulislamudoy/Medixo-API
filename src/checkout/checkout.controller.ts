@@ -10,7 +10,7 @@ import { prisma } from "../lib/prisma";
 import { authenticate } from "../transport";
 import { calcInvoicePaisa, cleanMoney, toPaisa, toTaka } from "../lib/invoice";
 import { decideOffers, getAppSettings } from "../lib/offers";
-import { cutoffPassed, deliveryOptions } from "../lib/delivery-slot";
+import { deliveryOptions, slotCutoffs } from "../lib/delivery-slot";
 
 @Controller("me/checkout")
 export class CheckoutController {
@@ -22,8 +22,8 @@ export class CheckoutController {
       prisma.user.findUniqueOrThrow({ where: { id: u.id }, select: { name: true, shopName: true, phone: true, address: true } }),
       prisma.siteSettings.findFirst(),
     ]);
-    const now = new Date();
-    return { address: user, days: deliveryOptions(now, cutoffPassed(now, settings).passed) };
+    const cutoffs = slotCutoffs(settings);
+    return { address: user, days: deliveryOptions(new Date(), cutoffs), cutoffs };
   }
 
   @Post("preview")
