@@ -1,16 +1,18 @@
 // src/home/home.controller.ts
-//   Customer: the whole home page in one call            GET  home
+//   Customer: the home page                              GET  home
+//               ?part=top   what is seen first (category circles, Trending); ?part=rest   everything below
 //   Admin:    built-in sections (profitable, brand leader, special offers)
 //                                                        GET  admin/home-blocks, PUT admin/home-blocks/:key
 //             manufacturer logos                         GET  admin/brand-logos, PUT admin/brand-logos/:brandId
 import { createHash } from "node:crypto";
-import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Put, Req } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Put, Query, Req } from "@nestjs/common";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
 import { notifyCustomers, withdrawMessage } from "../lib/customer-messages";
+import { readCards } from "../lib/product-cards";
 import { ifTableExists } from "../lib/missing-table";
 import { authenticate } from "../transport";
-import { BLOCK_KEYS, type Block, type BlockKey, buildSections, categoryCounts, DEFAULT_MIN_DISCOUNT, discountOf, type HomeProduct, type Sales } from "./home-sections";
+import { BLOCK_KEYS, type Block, type BlockKey, buildSections, categoryCounts, DEFAULT_MIN_DISCOUNT, discountOf, type HomeProduct, type HomeSectionIds, type Sales } from "./home-sections";
 
 const DAY = 864e5;
 const VISIBLE = { status: true, sellPrice: { gt: 0 } } as const;
@@ -35,6 +37,14 @@ async function readBlocks(): Promise<Block[]> {
       productIds: r?.productIds ?? [],
     };
   });
+}
+
+const DEFAULT_BLOCKS: Block[] = BLOCK_KEYS.map((key) => ({ key, isVisible: true, mode: "AUTO", minDiscount: DEFAULT_MIN_DISCOUNT, productIds: [] }));
+
+/** The products of each section, read live. A section left with nothing to show is dropped. */
+async function withCards(sections: HomeSectionIds[]) {
+  const card = await readCards([...new Set(sections.flatMap((s) => s.ids))]);
+  return sections.map(({ ids, ...s }) => ({ ...s, products: ids.flatMap((id) => card.get(id) ?? []) })).filter((s) => s.products.length > 0);
 }
 
 /** Boxes ordered per product (cancelled orders and customer returns left out) */
@@ -66,6 +76,24 @@ const readProducts = (): Promise<HomeProduct[]> =>
     select: { id: true, category: true, brandId: true, genericId: true, mrp: true, sellPrice: true, availability: true, createdAt: true },
   });
 
+/**
+ * The heavy part of the home page, the same for every customer: all visible products, how much each one sold, and
+ * company names. It only decides WHICH products a section shows, so it may be a minute old. What the cards show
+ * (price, name, photo, hidden or not) and the admin's section settings are read live on every call.
+ */
+type Shared = { products: HomeProduct[]; sales: Sales; brands: { id: string; name: string }[] };
+const SHARED_MS = 60_000;
+let shared: { at: number; data: Promise<Shared> } | null = null;
+function readShared(): Promise<Shared> {
+  if (shared && Date.now() - shared.at < SHARED_MS) return shared.data;
+  const data = Promise.all([readProducts(), readSales(), prisma.brand.findMany({ select: { id: true, name: true } })]).then(
+    ([products, sales, brands]) => ({ products, sales, brands }),
+  );
+  const mine = (shared = { at: Date.now(), data });
+  data.catch(() => { if (shared === mine) shared = null; }); // failed: the next call tries again
+  return data;
+}
+
 /** Special offers the admin picked: customers get one notification when products are added */
 async function announceOffers(before: Block, now: Block) {
   // one message per list of products, so saving the same list again does not send it again
@@ -87,29 +115,31 @@ async function announceOffers(before: Block, now: Block) {
 @Controller()
 export class HomeController {
   @Get("home")
-  async home(@Req() req: Request) {
+  async home(@Req() req: Request, @Query("part") part?: string) {
+    // The shared part does not depend on who asks, so it does not wait for the session check
+    const common = readShared();
+    common.catch(() => {}); // awaited below; a failed session check must not leave it unhandled
     const user = await authenticate(req);
-    const [products, sales, purchased, blocks, logos] = await Promise.all([readProducts(), readSales(), readPurchased(user.id), readBlocks(), readLogos()]);
-    const sections = buildSections(products, sales, purchased, blocks);
 
+    if (part === "top") {
+      const { products, sales } = await common;
+      const sections = buildSections(products, sales, [], DEFAULT_BLOCKS).filter((s) => s.key === "TRENDING");
+      return { categories: categoryCounts(products), manufacturers: [], sections: await withCards(sections) };
+    }
+
+    const [{ products, sales, brands }, purchased, blocks, logos] = await Promise.all([common, readPurchased(user.id), readBlocks(), readLogos()]);
     const perBrand = new Map<string, number>();
     for (const p of products) if (p.brandId) perBrand.set(p.brandId, (perBrand.get(p.brandId) ?? 0) + 1);
-    const [cards, brands] = await Promise.all([
-      prisma.product.findMany({
-        where: { id: { in: [...new Set(sections.flatMap((s) => s.ids))] } },
-        select: { id: true, name: true, slug: true, image: true, mrp: true, sellPrice: true, generic: { select: { name: true } }, brand: { select: { name: true } } },
-      }),
-      prisma.brand.findMany({ where: { id: { in: [...perBrand.keys()] } }, select: { id: true, name: true } }),
-    ]);
-    const card = new Map(cards.map((c) => [c.id, c]));
     const logo = new Map(logos.map((l) => [l.brandId, l.url]));
+    const sections = buildSections(products, sales, purchased, blocks).filter((s) => part !== "rest" || s.key !== "TRENDING");
     return {
-      categories: categoryCounts(products),
+      categories: part === "rest" ? [] : categoryCounts(products),
       // with a logo first, then the companies with most products
       manufacturers: brands
+        .filter((b) => perBrand.has(b.id))
         .map((b) => ({ id: b.id, name: b.name, logo: logo.get(b.id) ?? null, count: perBrand.get(b.id)! }))
         .sort((a, b) => Number(!!b.logo) - Number(!!a.logo) || b.count - a.count || a.name.localeCompare(b.name)),
-      sections: sections.map(({ ids, ...s }) => ({ ...s, products: ids.flatMap((id) => card.get(id) ?? []) })),
+      sections: await withCards(sections),
     };
   }
 
