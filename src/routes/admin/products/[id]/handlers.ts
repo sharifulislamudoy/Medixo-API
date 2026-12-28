@@ -2,6 +2,7 @@ import { prisma } from "../../../../lib/prisma";
 import { setStock } from "../../../../lib/stock";
 import { imageFieldsFor } from "../../../../lib/image-health";
 import { hasPriceInput, PriceInputError, readPriceInput, setProductPrices } from "../../../../lib/price-set";
+import { OrderLimitInputError, readOrderLimit } from "../../../../lib/order-limit";
 
 import { getServerSession } from '../../../../lib/context';
 import { slugify, generateUniqueSlug } from "../../../../lib/slugify";
@@ -30,10 +31,12 @@ export async function PUT(
 
   // MRP / cost / sell price: optional, saved with the same checks as Pricing (sell price never above MRP)
   let prices: ReturnType<typeof readPriceInput>;
+  let orderLimit: number | undefined;
   try {
     prices = readPriceInput(body);
+    orderLimit = readOrderLimit(body.orderLimit);
   } catch (e) {
-    if (e instanceof PriceInputError) return Response.json({ error: e.message }, { status: 400 });
+    if (e instanceof PriceInputError || e instanceof OrderLimitInputError) return Response.json({ error: e.message }, { status: 400 });
     throw e;
   }
 
@@ -90,6 +93,7 @@ export async function PUT(
         ...(image !== undefined && image !== currentProduct.image ? imageFieldsFor(image) : {}),
         status: status !== undefined ? status : undefined,
         availability: availability !== undefined ? availability : undefined,
+        orderLimit,
       },
       include: { generic: true, brand: true },
     });

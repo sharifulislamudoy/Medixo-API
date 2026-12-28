@@ -8,6 +8,8 @@ type Name = { name: string } | null;
 export type CardRow = { id: string; name: string; slug: string; image: string; mrp: number; sellPrice: number; generic: Name; brand: Name };
 export type ProductRow = CardRow & {
   category: ProductCategory; sku: string; availability: boolean; brandId: string | null; genericId: string | null; stock: number;
+  /** most boxes one shop can order for one delivery */
+  orderLimit: number;
 };
 
 type Flat = Omit<ProductRow, "generic" | "brand"> & { genericName: string | null; brandName: string | null };
@@ -18,7 +20,7 @@ const VISIBLE = Prisma.sql`p.status AND p."sellPrice" > 0`;
 
 export async function readVisibleProducts(where: Prisma.Sql = Prisma.sql`TRUE`, limit?: number): Promise<ProductRow[]> {
   const rows = await prisma.$queryRaw<Flat[]>`
-    SELECT p.id, p.name, p.slug, p.image, p.mrp, p."sellPrice", p.category::text AS category, p.sku, p.availability,
+    SELECT p.id, p.name, p.slug, p.image, p.mrp, p."sellPrice", p.category::text AS category, p.sku, p.availability, p."orderLimit",
            p."brandId", p."genericId", g.name AS "genericName", b.name AS "brandName", COALESCE(s.quantity, 0) AS stock
     FROM "Product" p
     LEFT JOIN "Generic" g ON g.id = p."genericId"

@@ -7,6 +7,7 @@ import { dhakaDayStart } from "../../lib/dhaka-time";
 import { refreshOffers } from "../../lib/offers";
 import { alertNewOrder } from "../../lib/telegram";
 import { cutoffPassed, deliveryOptions, readDay, readSlot, slotCutoffs } from "../../lib/delivery-slot";
+import { limitResponse, OrderLimitError, orderLimits } from "../../lib/order-limit";
 import { NO_OFFER, calcInvoicePaisa, cleanMoney, roundTakaPaisa, toPaisa, toTaka } from "../../lib/invoice";
 
 export async function POST(req: Request) {
@@ -151,6 +152,10 @@ export async function POST(req: Request) {
       const [row] = await tx.$queryRaw<Array<{ next: bigint }>>`
         SELECT COALESCE(MAX("invoiceNo"::bigint), 0) + 1 AS next FROM "Order"
         WHERE "invoiceNo" ~ '^[0-9]+$'`;
+      // checked after the lock above, so two orders sent at the same moment are both counted
+      const limits = await orderLimits(tx, { userId: session.user.id, productIds, delivery: { deliveryDate, deliverySlot: slot } });
+      const over = orderItemsData.filter((l) => l.quantity > limits.get(l.productId)!.allowed).map((l) => limits.get(l.productId)!);
+      if (over.length) throw new OrderLimitError(over);
       const invoiceNo = String(row.next).padStart(4, "0");
       const newOrder = await tx.order.create({
         data: {
@@ -200,6 +205,7 @@ export async function POST(req: Request) {
       { status: 201 }
     );
   } catch (error: any) {
+    if (error instanceof OrderLimitError) return limitResponse(error);
     console.error('Order creation error:', error);
     return Response.json({ error: error.message || 'Internal server error' }, { status: 500 });
   }

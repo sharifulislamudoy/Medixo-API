@@ -2,6 +2,7 @@ import { getServerSession } from '../../../lib/context';
 import { prisma } from '../../../lib/prisma';
 import { recalcOrder, syncOrderStock } from "../../../lib/invoice";
 import { refreshOffers, releasePersonalOffers } from "../../../lib/offers";
+import { limitResponse, OrderLimitError, orderLimits } from "../../../lib/order-limit";
 import { alertSurge } from "../../../lib/telegram";
 
 // GET order details
@@ -27,6 +28,7 @@ export async function GET(
                 id: true,
                 name: true,
                 image: true,
+                orderLimit: true,
               },
             },
           },
@@ -180,7 +182,17 @@ export async function PUT(
       return Response.json({ error: 'Keep at least one item, or cancel the order' }, { status: 400 });
     }
 
+    // only added boxes are checked: a line above a limit that was lowered later can stay or go down
+    const raised = afterLines.filter((l) => l.quantity > existingItemsMap.get(l.productId)!.quantity);
+
     await prisma.$transaction(async (tx) => {
+      if (raised.length) {
+        // the same lock as placing an order, so both are counted
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(684001)`;
+        const limits = await orderLimits(tx, { userId: order.userId, productIds: raised.map((l) => l.productId), delivery: order, exceptOrderId: id });
+        const over = raised.filter((l) => l.quantity > limits.get(l.productId)!.allowed).map((l) => limits.get(l.productId)!);
+        if (over.length) throw new OrderLimitError(over);
+      }
       // Claim this version first: fails if the order changed or is no longer pending
       await tx.order.update({
         where: { id, updatedAt:order.updatedAt, status:"PENDING" },
@@ -211,6 +223,7 @@ export async function PUT(
 
     return Response.json({ message: 'Order updated successfully' });
   } catch (error) {
+    if (error instanceof OrderLimitError) return limitResponse(error);
     console.error('Error updating order:', error);
     return Response.json({ error: 'Internal server error' }, { status: 500 });
   }
