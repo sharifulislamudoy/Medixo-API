@@ -25,6 +25,7 @@ export type ReorderItem = {
   slug: string;
   image: string;
   price: number;
+  orderLimit: number;
   mrp: number;
   brand: string | null;
   generic: string | null;
@@ -52,16 +53,18 @@ const productSelect = {
   sellPrice: true,
   mrp: true,
   status: true,
+  orderLimit: true,
   brand: { select: { name: true } },
   generic: { select: { name: true } },
 } as const;
-type P = { id: string; name: string; slug: string; image: string; sellPrice: number; mrp: number; status: boolean; brand: { name: string } | null; generic: { name: string } | null };
+type P = { id: string; name: string; slug: string; image: string; sellPrice: number; mrp: number; status: boolean; orderLimit: number; brand: { name: string } | null; generic: { name: string } | null };
 const view = (p: P) => ({
   productId: p.id,
   name: p.name,
   slug: p.slug,
   image: p.image,
   price: p.sellPrice,
+  orderLimit: p.orderLimit,
   mrp: p.mrp,
   brand: p.brand?.name ?? null,
   generic: p.generic?.name ?? null,
