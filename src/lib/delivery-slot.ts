@@ -40,16 +40,26 @@ export function runWhere(run: DeliveryRun): Prisma.OrderWhereInput {
   };
 }
 
-/** Days and slots a shop can choose now. Today only before the daily cutoff, and then only the evening. */
-export function deliveryOptions(now: Date, isAfterCutoff: boolean): { day: string; slots: DeliverySlot[] }[] {
+/** Until when a shop can order for a day's delivery: minutes after midnight (Dhaka) of that same day. Set by the admin. */
+export type SlotCutoffs = Record<DeliverySlot, number>;
+export const slotCutoffs = (s: { morningCutoffMinutes: number; eveningCutoffMinutes: number } | null): SlotCutoffs => ({
+  MORNING: s?.morningCutoffMinutes ?? 6 * 60,
+  EVENING: s?.eveningCutoffMinutes ?? 12 * 60,
+});
+
+/** Days and slots a shop can choose now. Today keeps the slots whose cutoff has not come yet; a day with none is left out. */
+export function deliveryOptions(now: Date, cutoffs: SlotCutoffs): { day: string; slots: DeliverySlot[] }[] {
   const start = dhakaDayStart(now).getTime();
   const out: { day: string; slots: DeliverySlot[] }[] = [];
-  for (let i = isAfterCutoff ? 1 : 0; i < DAYS_AHEAD; i++)
-    out.push({ day: dhakaDayKey(new Date(start + i * DAY)), slots: i === 0 ? ["EVENING"] : ["MORNING", "EVENING"] });
+  for (let i = 0; i < DAYS_AHEAD; i++) {
+    const day = start + i * DAY;
+    const slots = (["MORNING", "EVENING"] as const).filter((slot) => now.getTime() < day + cutoffs[slot] * 60_000);
+    if (slots.length) out.push({ day: dhakaDayKey(new Date(day)), slots });
+  }
   return out;
 }
 
-/** Today's cutoff (Dhaka time) and whether it has passed */
+/** Today's daily cutoff (Dhaka time) and whether it has passed: for the minimum first order, not for the delivery slots */
 export function cutoffPassed(now: Date, s: { dailyCutoffHour: number; dailyCutoffMinute: number } | null) {
   const cutoff = new Date(dhakaDayStart(now).getTime() + ((s?.dailyCutoffHour ?? 11) * 60 + (s?.dailyCutoffMinute ?? 0)) * 60_000);
   return { cutoff, passed: now > cutoff };
