@@ -938,7 +938,7 @@ model AppSettings {
   /// Printed invoice header and the link in its barcode
   invoiceCompany      String   @default("Medixo")
   invoiceAddress      String   @default("747, East Jurain, Dhaka 1204")
-  invoicePhone        String   @default("019953222033")
+  invoicePhone        String   @default("+8801995322033")
   invoiceEmail        String   @default("office.medixo@gmail.com")
   /// printed on the invoice under the address
   invoiceWebsite      String   @default("https://medixo.vercel.app")
