@@ -1,12 +1,14 @@
 import Groq from "groq-sdk";
 import Fuse from "fuse.js";
+import { lastCosts } from "../../../lib/last-costs";
 import { prisma } from "../../../lib/prisma";
 
 
 
 export async function POST(req: Request) {
   try {
-    const { query } = await req.json();
+    // beforePurchase: the purchase being edited, so the cost history stops before it
+    const { query, beforePurchase } = await req.json();
     if (!query || query.trim().length < 2) {
       return Response.json({ products: [] });
     }
@@ -115,6 +117,7 @@ Return only the JSON array, nothing else.`;
       }
     }
 
+    const costs = await lastCosts(products.map((p) => p.id), typeof beforePurchase === "string" ? beforePurchase : undefined);
     const mapped = products.map((p) => ({
       id: p.id,
       name: p.name,
@@ -127,6 +130,7 @@ Return only the JSON array, nothing else.`;
       stock: p.stock?.quantity ?? 0,
       nextPurchasePrice: p.nextPurchasePrice,
       image: p.image,
+      lastCosts: costs[p.id] ?? [],
     }));
 
     return Response.json({ products: mapped });
