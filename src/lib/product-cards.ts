@@ -16,7 +16,7 @@ type Flat = Omit<ProductRow, "generic" | "brand"> & { genericName: string | null
 const name = (n: string | null): Name => (n === null ? null : { name: n });
 
 /** What customers can see: not hidden, and with a price (prices are set in Admin > Pricing) */
-const VISIBLE = Prisma.sql`p.status AND p."sellPrice" > 0`;
+export const VISIBLE = Prisma.sql`p.status AND p."sellPrice" > 0`;
 
 export async function readVisibleProducts(where: Prisma.Sql = Prisma.sql`TRUE`, limit?: number): Promise<ProductRow[]> {
   const rows = await prisma.$queryRaw<Flat[]>`
